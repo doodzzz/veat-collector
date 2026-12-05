@@ -1,0 +1,30 @@
+[package]
+name = "veat-collector"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "rustls-tls-native-roots", "cookies", "gzip", "json"] }
+quick-xml = "0.38"
+rust_xlsxwriter = { version = "0.92", features = ["constant_memory", "chrono", "ryu"] }
+calamine = { version = "0.31", features = ["dates"] }
+csv = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+base64 = "0.22"
+tempfile = "3"
+hmac = "0.12"
+sha2 = "0.10"
+aes = "0.8"
+anyhow = "1"
+futures = "0.3"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

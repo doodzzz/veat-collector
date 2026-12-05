@@ -1,0 +1,3 @@
+# Build output (anchored: vendored crates have their own src/target/ folders)
+/target/
+/source/target/

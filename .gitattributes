@@ -1,0 +1,4 @@
+# Vendored crates are checked byte for byte by cargo (.cargo-checksum.json): never convert their line endings.
+source/vendor/** -text
+# Shell scripts keep LF endings so they run on Photon OS.
+*.sh text eol=lf
