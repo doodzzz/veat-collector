@@ -1,9 +1,9 @@
 # VEAT Collector 1.1.0
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
-one, an **RVTools 4.8.2-layout export** (`RVTools_export_all_<date>.xlsx`) that VEAT
-imports like a real RVTools file. Written in Rust; one self-contained binary for
-Photon OS (no Python, no OpenSSL, no Windows).
+one, an **inventory workbook in the 27-sheet layout VEAT imports** (layout version 4.8.2,
+`*_export_all_<date>.xlsx`). Written in Rust; one self-contained binary for Photon OS
+(no Python, no OpenSSL, no Windows).
 
 New in 1.1.0: a **web service** (HTTPS, administrator login, VCF Operations look) to
 browse and download the collected files, one by one or the latest export of every
@@ -17,12 +17,12 @@ veat-collector collect -i vcenters.csv -o /var/lib/veat-collector/exports
 ```
 exports/
 ├── vcenter01.example.local/
-│   ├── RVTools_export_all_2026-12-05_09.14.03.xlsx      ← import this into VEAT
-│   ├── RVTools_export_all_2026-12-05_09.14.03_csv/      ← only with --csv (same run)
-│   ├── veat-collector-debug.log                          ← per-vCenter debug log
-│   └── collection-summary.json                           ← counts, timings, warnings
+│   ├── *_export_all_2026-12-05_09.14.03.xlsx       ← import this into VEAT
+│   ├── *_export_all_2026-12-05_09.14.03_csv/       ← only with --csv (same run)
+│   ├── veat-collector-debug.log                    ← per-vCenter debug log
+│   └── collection-summary.json                     ← counts, timings, warnings
 ├── vcenter02.example.local/ …
-└── veat-collector-summary_2026-12-05_09.15.40.csv        ← one line per vCenter
+└── veat-collector-summary_2026-12-05_09.15.40.csv  ← one line per vCenter
 ```
 
 ## Contents of this release
@@ -33,7 +33,7 @@ exports/
 | `install.sh`, `uninstall.sh` | Installer for Photon OS (works offline; nothing is downloaded). Sets up the web service. |
 | `packaging/` | systemd unit and configuration template of the web service. |
 | `examples/vcenters.csv` | CSV template. |
-| `docs/RVTOOLS-LAYOUT.md` | Every sheet and column written, and how faithful each area is. |
+| `docs/` | Workbook layout reference: every sheet and column written, and how faithful each area is. |
 | `source/` | Full source with **every Rust dependency vendored** (`source/vendor`, Linux x86_64 only, without the crates' own test suites), so the binary can be rebuilt with no internet access. |
 | `scripts/build-from-source.sh` | Rebuilds `bin/veat-collector` from `source/` (offline). |
 | `SHA256SUMS` | Checksums of the files above. |
@@ -81,7 +81,7 @@ Open `https://<server>:8443` and sign in as `admin`.
 | **vCenter lists** | Upload the CSV (checked with the command-line rules; errors name the line), view it with passwords masked, test, delete. Lists are stored readable by the service only and can never be downloaded. |
 | **Certificates** | VMCA root certificates the collector trusts; the web certificate (upload your own or create a new self-signed one, used at once). |
 | **Anonymization** | The key that keeps pseudonyms stable across runs (created here, or uploaded from your command-line `--anon-key-file`), and the private maps of anonymized runs (kept outside Exports, never in a ZIP). |
-| **Compare & layout** | Upload an RVTools export and compare it with a collector export (`compare --values`); every sheet and column of the layout. |
+| **Compare & layout** | Upload a reference export of the same vCenter and compare it with a collector export (`compare --values`); every sheet and column of the layout. |
 | **Settings** | Change the password; addresses, data folder, free space, sessions. |
 
 Security: HTTPS only (TLS 1.2/1.3, rustls); one administrator account (scrypt hash);
@@ -109,12 +109,12 @@ certificate path and the session times; restart with `systemctl restart veat-col
 
 ```csv
 fqdn,ip,username,password
-vcenter01.example.local,10.0.0.10,svc-rvtools@vsphere.local,ChangeMe!
-vcenter02.example.local,,EXAMPLE\svc-rvtools,"pass,with,commas"
+vcenter01.example.local,10.0.0.10,svc-veat@vsphere.local,ChangeMe!
+vcenter02.example.local,,EXAMPLE\svc-veat,"pass,with,commas"
 ```
 
 * `fqdn` – the vCenter name. It is used for TLS (certificate name), for the per-vCenter
-  directory and for the *VI SDK Server* column, exactly as RVTools uses the name you type.
+  directory and for the *VI SDK Server* column, exactly as you type it.
 * `ip` – optional. When set, the collector connects to this address while still
   presenting the FQDN, so DNS is not needed. When `fqdn` is empty, the IP is used for
   everything.
@@ -145,10 +145,10 @@ folder (`AuthorizationManager.FetchUserPrivilegeOnEntities`):
   → the vCenter is **refused** with a clear message listing them. Override with
   `--allow-write-privileges` only if you must (it is logged).
 * `Global.Licenses`, `Datastore.Browse`, `StorageProfile.View` and `Cns.Searchable` are
-  tolerated: they only *read* (RVTools uses the first two for vLicense and vFileInfo).
+  tolerated: they only *read* (the first two fill vLicense and vFileInfo).
 * no `System.Read` on the root → warning: the export would be incomplete.
 
-As with RVTools and the Read-only role, **vLicense** and *Assigned License(s)* stay empty
+With the Read-only role, **vLicense** and *Assigned License(s)* stay empty
 (they need `Global.Licenses`) and **vFileInfo** stays empty (it needs `Datastore.Browse`
 and `--get-file-info`).
 
@@ -165,13 +165,13 @@ veat-collector collect -i /etc/veat-collector/vcenters.csv -o /var/lib/veat-coll
 | --- | --- | --- |
 | `-p, --parallel N` | 50 | vCenters collected at the same time (1–50). More rows than that are queued. |
 | `--ca-bundle FILE` | – | Trust the vCenter VMCA root (download `https://<vcenter>/certs/download.zip`, use the `.0` / PEM file). Repeatable. |
-| `--bypass-ssl-check` | off | Skip certificate checks (like RVTools 4.8 `-BypassSSLCheck`). Certificates are verified by default, as in RVTools 4.8.1+. |
-| `--csv` | off | Also write RVTools "Export all to csv" files (`RVTools_tab<sheet>.csv`) in `RVTools_export_all_<date>_csv/`, named after the workbook of the same run. |
+| `--bypass-ssl-check` | off | Skip certificate checks. Certificates are verified by default. |
+| `--csv` | off | Also write one CSV file per sheet (`*_tab<sheet>.csv`) in `*_export_all_<date>_csv/`, named after the workbook of the same run. |
 | `--no-xlsx` | off | Only the CSV files (with `--csv`). |
 | `--anonymize` | off | See *Anonymization*. |
-| `--exclude-tags`, `--exclude-custom-annotations` | off | Same as the RVTools switches. |
-| `--get-file-info` | off | Fill vFileInfo by browsing every datastore (RVTools `-GetFileInfo`; needs `Datastore.Browse`; slow). |
-| `--timezone ZONE` | local | Time zone of the timestamps and file names: `local`, `UTC` or an IANA name such as `Asia/Riyadh`. RVTools writes the local time of the Windows machine it runs on; Photon OS usually runs in UTC, so set the zone of your RVTools host to match. Zone data is built in. |
+| `--exclude-tags`, `--exclude-custom-annotations` | off | Leave out vSphere tags or custom attributes. |
+| `--get-file-info` | off | Fill vFileInfo by browsing every datastore (needs `Datastore.Browse`; slow). |
+| `--timezone ZONE` | local | Time zone of the timestamps and file names: `local`, `UTC` or an IANA name such as `Asia/Riyadh`. Photon OS usually runs in UTC, so set the zone the exports should show. Zone data is built in. |
 | `--utc` | off | Same as `--timezone UTC`. |
 | `--timeout S` | 600 | Per-request timeout. |
 | `--use-env-proxy` | off | Honour `HTTPS_PROXY`/`NO_PROXY` (by default vCenters are reached directly). |
@@ -242,24 +242,23 @@ responses (never the requests, which carry the password) into the debug log.
   addresses on vHost. VEAT's VMware-appliance detection by VM name falls back to the
   guest OS when names are anonymized.
 
-## Identical to RVTools — what that means, and how to confirm it
+## Workbook layout — what is reproduced, and how to confirm it
 
-The workbook reproduces the RVTools **4.8.2** layout as documented by Dell (RVTools
-documentation, September 2, 2026): the same 27 sheets in the same order, the same column
-headers in the same order, custom attributes and tag categories as extra columns where
-RVTools puts them, native number/date/boolean cells, the same units (MiB, MHz, integer
-MiB and %), the RVTools value conventions (resource-pool and folder paths, `vmx-<n>`
-written as a number, `Anti Affinity`, `-1` for unlimited, templates excluded from host
-VM counts …), a `vMetaData` sheet (`4.8` / `4.8.2.1`) and the RVTools file name. VEAT
-1.4.0's own importer reads it without changes (tested).
+The workbook follows the **4.8.2** inventory layout that VEAT imports: the same 27 sheets
+in the same order, the same column headers in the same order, custom attributes and tag
+categories as extra columns in their expected places, native number/date/boolean cells,
+the expected units (MiB, MHz, integer MiB and %) and value conventions (resource-pool and
+folder paths, `vmx-<n>` written as a number, `Anti Affinity`, `-1` for unlimited,
+templates excluded from host VM counts …), a `vMetaData` sheet (`4.8` / `4.8.2.1`) and
+the expected file name. VEAT 1.4.0's own importer reads it without changes (tested).
 
-Areas RVTools computes itself rather than reading from vCenter can differ in detail:
-vHealth message wording, `Internal Sort Column`, `VMRef`, and the naming of tag columns.
-`docs/RVTOOLS-LAYOUT.md` lists every column and these notes. To verify against your
-environment, run RVTools once against one vCenter and compare:
+Areas that are computed rather than read from vCenter can differ in detail: vHealth
+message wording, `Internal Sort Column`, `VMRef`, and the naming of tag columns. The
+layout reference in `docs/` lists every column and these notes. To verify against your
+environment, export one vCenter with your existing inventory tool and compare:
 
 ```bash
-veat-collector compare RVTools_export_all_<rvtools>.xlsx RVTools_export_all_<collector>.xlsx --values
+veat-collector compare <reference-export>.xlsx <collector-export>.xlsx --values
 ```
 
 It reports missing/extra/misordered columns per sheet and, with `--values`, every column
@@ -285,8 +284,8 @@ Rust 1.97 and zig as linker (`--glibc217`) so that it runs on glibc 2.17 and new
 
 | File | Content |
 | --- | --- |
-| `RVTools_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (27 sheets). |
-| `RVTools_export_all_YYYY-MM-DD_HH.MM.SS_csv/RVTools_tab<sheet>.csv` | With `--csv`: one CSV per sheet, RVTools naming (1.0.0 wrote them to `csv/`). |
+| `*_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (27 sheets). |
+| `*_export_all_YYYY-MM-DD_HH.MM.SS_csv/*_tab<sheet>.csv` | With `--csv`: one CSV per sheet (1.0.0 wrote them to `csv/`). |
 | `veat-collector-debug.log` | Debug log (appended on every run). |
 | `collection-summary.json` | Status, counts, timings, warnings, account, privilege verdict. |
 
