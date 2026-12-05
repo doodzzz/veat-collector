@@ -1,12 +1,17 @@
-//! RVTools 4.8.2 workbook layout: sheet names, order and column headers.
-//!
-//! Sources: the RVTools 4.8.2 documentation (Dell, September 2, 2026) for the
-//! tabs, columns and their order, cross-checked against column spellings seen
-//! in real RVTools 4.8.x exports. Dynamic columns (custom attributes and vSphere
-//! tags) are inserted where RVTools puts them; see `Layout`.
+//! Workbook layout 4.8.2 (the inventory layout VEAT imports): sheet names, order and
+//! column headers. Dynamic columns (custom attributes and vSphere tags) are inserted at
+//! their fixed places; see `headers`.
 
-pub const RVTOOLS_MAJOR: &str = "4.8";
-pub const RVTOOLS_VERSION: &str = "4.8.2.1";
+/// Version of the workbook layout the collector writes.
+pub const LAYOUT_VERSION: &str = "4.8.2";
+/// Name written into file names, vMetaData and the workbook properties.
+pub const PRODUCT: &str = "VEAT-Collector";
+
+/// vMetaData "major version": the collector's major.minor version.
+pub fn major_version() -> String {
+    let v = env!("CARGO_PKG_VERSION");
+    v.splitn(3, '.').take(2).collect::<Vec<_>>().join(".")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Sheet {
@@ -106,7 +111,7 @@ impl Sheet {
     }
 }
 
-/// Columns that RVTools writes as date/time cells.
+/// Columns written as date/time cells.
 pub fn is_date_column(sheet: Sheet, header: &str) -> bool {
     match sheet {
         Sheet::VInfo => matches!(header, "PowerOn" | "Suspend time" | "Creation date" | "Change Version"),
@@ -394,11 +399,16 @@ pub fn headers(sheet: Sheet, d: &Dynamic) -> Vec<String> {
             "VI SDK UUID",
         ]),
         Sheet::VHealth => v(&["Name", "Message", "Message type", "VI SDK Server", "VI SDK UUID"]),
-        Sheet::VMetaData => v(&["RVTools major version", "RVTools version", "xlsx creation datetime", "Server"]),
+        Sheet::VMetaData => v(&["VEAT-Collector major version", "VEAT-Collector version", "xlsx creation datetime", "Server"]),
     }
 }
 
-/// CSV file name RVTools uses for "Export all to csv".
+/// CSV file name of a sheet (one file per sheet with --csv).
 pub fn csv_name(sheet: Sheet) -> String {
-    format!("RVTools_tab{}.csv", sheet.name())
+    format!("{PRODUCT}_tab{}.csv", sheet.name())
+}
+
+/// Workbook file name prefix: `VEAT-Collector_export_all_<YYYY-MM-DD_HH.MM.SS>`.
+pub fn export_prefix() -> String {
+    format!("{PRODUCT}_export_all_")
 }

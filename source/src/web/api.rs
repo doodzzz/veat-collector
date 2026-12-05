@@ -202,7 +202,7 @@ async fn meta(State(app): State<S>) -> Json<Value> {
     zones.sort();
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "rvtools": schema::RVTOOLS_VERSION,
+        "layout": schema::LAYOUT_VERSION,
         "hostname": config::hostname(),
         "server_zone": server_zone(),
         "server_offset": chrono::Local::now().format("%:z").to_string(),
@@ -287,6 +287,7 @@ async fn list_files(State(app): State<S>, Query(q): Query<PathQ>) -> R<Json<Valu
         "entries": entries,
         "vcenters_below": vcenters,
         "is_vcenter": files::is_vcenter_dir(&dir),
+        "latest_workbook": files::latest_workbook(&dir),
         "summary": files::latest_run_summary(&dir).map(|p| files::rel_of(&root, &p)),
     })))
 }
@@ -609,8 +610,8 @@ async fn compare(State(app): State<S>, mut m: Multipart) -> R<Json<Value>> {
     let res: R<()> = async {
         while let Some(mut f) = m.next_field().await.map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("upload failed: {e}")))? {
             match f.name().unwrap_or("") {
-                "rvtools" => {
-                    upload_name = f.file_name().unwrap_or("rvtools.xlsx").to_string();
+                "reference" => {
+                    upload_name = f.file_name().unwrap_or("reference.xlsx").to_string();
                     use tokio::io::AsyncWriteExt;
                     let mut out = tokio::fs::File::create(&tmp).await?;
                     while let Some(c) = f.chunk().await.map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("upload failed: {e}")))? {
@@ -632,7 +633,7 @@ async fn compare(State(app): State<S>, mut m: Multipart) -> R<Json<Value>> {
         return Err(e);
     }
     if !got_file {
-        return err(StatusCode::BAD_REQUEST, "choose the RVTools export (.xlsx)");
+        return err(StatusCode::BAD_REQUEST, "choose the reference export (.xlsx)");
     }
     let col = match resolve(&app, &collector) {
         Ok(p) if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("xlsx") => p,
@@ -641,7 +642,7 @@ async fn compare(State(app): State<S>, mut m: Multipart) -> R<Json<Value>> {
             return err(StatusCode::BAD_REQUEST, "choose a collector export (.xlsx) to compare with");
         }
     };
-    let named = app.cfg.tmp().join(format!("{}-{}", store::hex(&random_bytes::<4>()), store::safe_name(&upload_name, "xlsx").unwrap_or_else(|_| "rvtools.xlsx".into())));
+    let named = app.cfg.tmp().join(format!("{}-{}", store::hex(&random_bytes::<4>()), store::safe_name(&upload_name, "xlsx").unwrap_or_else(|_| "reference.xlsx".into())));
     let _ = std::fs::rename(&tmp, &named);
     let r = runs::compare(&app.exe, &named, &col, values).await;
     let _ = std::fs::remove_file(&named);
@@ -650,7 +651,7 @@ async fn compare(State(app): State<S>, mut m: Multipart) -> R<Json<Value>> {
         "exit_code": code,
         "identical": code == 0,
         "report": report,
-        "rvtools": upload_name,
+        "reference": upload_name,
         "collector": files::rel_of(&app.cfg.exports(), &col),
     })))
 }
@@ -671,7 +672,7 @@ async fn layout() -> Json<Value> {
         dvpg_tags: ph("<tag categories>"),
     };
     let sheets: Vec<Value> = schema::ALL.iter().map(|s| json!({"sheet": s.name(), "columns": schema::headers(*s, &d)})).collect();
-    Json(json!({"rvtools": schema::RVTOOLS_VERSION, "sheets": sheets}))
+    Json(json!({"layout": schema::LAYOUT_VERSION, "product": schema::PRODUCT, "sheets": sheets}))
 }
 
 // ------------------------------------------------------------------ web certificate

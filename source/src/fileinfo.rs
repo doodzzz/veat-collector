@@ -1,4 +1,4 @@
-//! vFileInfo (optional, like RVTools -GetFileInfo): datastore browse + zombie checks.
+//! vFileInfo (optional, --get-file-info): datastore browse + zombie checks.
 //! Needs the Datastore.Browse privilege, which the Read-only role does not have.
 
 use crate::cell::Cell;
@@ -49,7 +49,7 @@ fn anon_path(p: &str, names: &HashMap<String, String>) -> String {
     format!("{head}{lead}{}", segs.join("/"))
 }
 
-/// "[ds]/dir", "[ds] dir", "[ds] dir/" -> "[ds] dir/"; "[ds]" or "[ds]/" -> "[ds]" (RVTools form).
+/// "[ds]/dir", "[ds] dir", "[ds] dir/" -> "[ds] dir/"; "[ds]" or "[ds]/" -> "[ds]" (the layout's form).
 pub fn norm_folder(f: &str) -> String {
     let (head, rest) = match f.find(']') {
         Some(i) => (&f[..=i], &f[i + 1..]),

@@ -82,9 +82,13 @@ fn kind(name: &str, dir: bool) -> &'static str {
     }
 }
 
-/// Export stamp in a name: RVTools_export_all_YYYY-MM-DD_HH.MM.SS(.xlsx|_csv)
+/// File name prefix of exports written by versions before 1.2.0 (still recognised so that
+/// older exports keep showing up as "latest").
+const LEGACY_PREFIX: &str = "RVTools_export_all_";
+
+/// Export stamp in a name: VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS(.xlsx|_csv)
 pub fn stamp_of(name: &str) -> Option<&str> {
-    let rest = name.strip_prefix("RVTools_export_all_")?;
+    let rest = name.strip_prefix(crate::schema::export_prefix().as_str()).or_else(|| name.strip_prefix(LEGACY_PREFIX))?;
     if rest.len() < 19 {
         return None;
     }
@@ -185,25 +189,23 @@ pub fn vcenter_dirs(base: &Path) -> Vec<PathBuf> {
 /// Files of the newest export in a vCenter folder: workbook and CSV folder of the newest
 /// timestamp, plus the debug log and the last collection summary.
 pub fn latest_files(vc: &Path) -> Vec<PathBuf> {
-    let mut stamps = Vec::new();
+    // (stamp, path) of every workbook and CSV folder
+    let mut items: Vec<(String, PathBuf)> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(vc) {
         for e in rd.flatten() {
             if let Some(st) = stamp_of(&e.file_name().to_string_lossy()) {
-                stamps.push(st.to_string());
+                items.push((st.to_string(), e.path()));
             }
         }
     }
-    stamps.sort();
+    items.sort();
     let mut files = Vec::new();
-    if let Some(st) = stamps.last() {
-        let x = vc.join(format!("RVTools_export_all_{st}.xlsx"));
-        if x.is_file() {
-            files.push(x);
-        }
-        let c = vc.join(format!("RVTools_export_all_{st}_csv"));
-        if c.is_dir() {
-            files.push(c);
-        } else if !stamps.iter().any(|s| vc.join(format!("RVTools_export_all_{s}_csv")).is_dir()) && vc.join("csv").is_dir() {
+    if let Some(newest) = items.last().map(|x| x.0.clone()) {
+        let mut same: Vec<PathBuf> = items.iter().filter(|x| x.0 == newest).map(|x| x.1.clone()).collect();
+        same.sort_by_key(|p| p.is_dir());
+        let has_csv = items.iter().any(|x| x.1.is_dir());
+        files.extend(same);
+        if !has_csv && vc.join("csv").is_dir() {
             // exports made by 1.0.0 kept their CSV files in csv/
             files.push(vc.join("csv"));
         }
@@ -251,6 +253,11 @@ pub fn all_exports(root: &Path) -> Vec<ExportFile> {
     }
     v.sort_by(|a, b| b.stamp.cmp(&a.stamp).then_with(|| a.path.cmp(&b.path)));
     v
+}
+
+/// Name of the newest workbook in a vCenter folder.
+pub fn latest_workbook(vc: &Path) -> Option<String> {
+    latest_files(vc).into_iter().filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("xlsx")).find_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
 }
 
 /// Newest run summary CSV directly in `dir`.
@@ -314,15 +321,17 @@ mod tests {
     use super::*;
     #[test]
     fn stamps_and_paths() {
-        assert_eq!(stamp_of("RVTools_export_all_2026-12-05_13.51.03.xlsx"), Some("2026-12-05_13.51.03"));
-        assert_eq!(stamp_of("RVTools_export_all_2026-12-05_13.51.03_csv"), Some("2026-12-05_13.51.03"));
-        assert_eq!(stamp_of("RVTools_export_all_2026-12-05_13.51.03.xlsx.partial"), None);
-        assert_eq!(stamp_of("RVTools_export_all_x.xlsx"), None);
+        assert_eq!(stamp_of("VEAT-Collector_export_all_2026-12-05_13.51.03.xlsx"), Some("2026-12-05_13.51.03"));
+        assert_eq!(stamp_of("VEAT-Collector_export_all_2026-12-05_13.51.03_csv"), Some("2026-12-05_13.51.03"));
+        assert_eq!(stamp_of("VEAT-Collector_export_all_2026-12-05_13.51.03.xlsx.partial"), None);
+        assert_eq!(stamp_of("VEAT-Collector_export_all_x.xlsx"), None);
+        assert_eq!(stamp_of(&format!("{LEGACY_PREFIX}2026-12-05_13.51.03.xlsx")), Some("2026-12-05_13.51.03"));
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("exports");
-        std::fs::create_dir_all(root.join("vc1/RVTools_export_all_2026-01-01_00.00.00_csv")).unwrap();
-        std::fs::write(root.join("vc1/RVTools_export_all_2026-01-01_00.00.00.xlsx"), b"a").unwrap();
-        std::fs::write(root.join("vc1/RVTools_export_all_2026-02-01_00.00.00.xlsx"), b"b").unwrap();
+        // an older export (pre-1.2.0 name, with CSV folder) and a newer one
+        std::fs::create_dir_all(root.join(format!("vc1/{LEGACY_PREFIX}2026-01-01_00.00.00_csv"))).unwrap();
+        std::fs::write(root.join(format!("vc1/{LEGACY_PREFIX}2026-01-01_00.00.00.xlsx")), b"a").unwrap();
+        std::fs::write(root.join("vc1/VEAT-Collector_export_all_2026-02-01_00.00.00.xlsx"), b"b").unwrap();
         std::fs::write(root.join("vc1/collection-summary.json"), b"{}").unwrap();
         std::fs::write(d.path().join("secret.txt"), b"x").unwrap();
         assert!(resolve(&root, "vc1").is_ok());
@@ -337,12 +346,13 @@ mod tests {
         }
         let l = latest_files(&root.join("vc1"));
         let names: Vec<String> = l.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
-        assert_eq!(names, vec!["RVTools_export_all_2026-02-01_00.00.00.xlsx", "collection-summary.json"]);
+        assert_eq!(names, vec!["VEAT-Collector_export_all_2026-02-01_00.00.00.xlsx", "collection-summary.json"]);
+        assert_eq!(latest_workbook(&root.join("vc1")).as_deref(), Some("VEAT-Collector_export_all_2026-02-01_00.00.00.xlsx"));
         assert_eq!(vcenter_dirs(&root).len(), 1);
         let mut buf = Vec::new();
         write_zip(&mut buf, &root, &l, "latest").unwrap();
         let mut za = zip::ZipArchive::new(std::io::Cursor::new(buf)).unwrap();
         assert_eq!(za.len(), 2);
-        assert_eq!(za.by_index(0).unwrap().name(), "latest/vc1/RVTools_export_all_2026-02-01_00.00.00.xlsx");
+        assert_eq!(za.by_index(0).unwrap().name(), "latest/vc1/VEAT-Collector_export_all_2026-02-01_00.00.00.xlsx");
     }
 }

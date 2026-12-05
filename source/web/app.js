@@ -146,7 +146,7 @@ function showLogin(reason) {
     <form class="panel" autocomplete="on" novalidate>
       <h1>Virtual Estate Analysis Tool</h1>
       <h2>VEAT Collector</h2>
-      <p class="tag">vCenter inventory exports in the RVTools layout</p>
+      <p class="tag">vCenter inventory exports for VEAT</p>
       <div class="clr-form-control"><label class="clr-control-label" for="lu">User name</label>
         <div class="clr-control-container"><div class="clr-input-wrapper"><input class="clr-input" id="lu" name="username" value="admin" readonly autocomplete="username"></div></div></div>
       <div class="clr-form-control"><label class="clr-control-label" for="lp">Password</label>
@@ -154,7 +154,7 @@ function showLogin(reason) {
       <button class="btn btn-primary" type="submit">Sign in</button>
       <div class="err" role="alert">${reason && reason !== 'sign in required' ? `${ic('error-standard')}<span>${esc(reason)}</span>` : ''}</div>
     </form>
-    <div class="art"><div class="big"><b>Collect once, analyse in VEAT.</b> Read-only collection from up to 50 vCenters at a time, exported in the RVTools 4.8.2 workbook layout, with optional anonymization of VM and ESX names and addresses.</div></div>
+    <div class="art"><div class="big"><b>Collect once, analyse in VEAT.</b> Read-only collection from up to 50 vCenters at a time, exported as the 27-sheet workbook VEAT imports, with optional anonymization of VM and ESX names and addresses.</div></div>
   </div>`;
   const f = $('.login-page form');
   $('#lp').focus();
@@ -206,7 +206,7 @@ function shell(locked) {
     </header>
     <div class="content-container">
       ${locked ? '' : `<nav class="clr-vertical-nav v-nav" aria-label="Main"><div class="nav-content">${NAV.map((n) => n.length === 1 ? `<div class="nav-section">${esc(n[0])}</div>` : `<a class="nav-link" href="${n[0]}">${ic(n[1])}<span class="nav-text">${esc(n[2])}</span></a>`).join('')}
-        <div class="nav-foot">RVTools ${esc(m.rvtools || '')} layout<br>Data: ${esc(m.data_dir || '')}</div></div></nav>`}
+        <div class="nav-foot">Workbook layout ${esc(m.layout || '')}<br>Data: ${esc(m.data_dir || '')}</div></div></nav>`}
       <main class="content-area" id="page" tabindex="-1"></main>
     </div>
   </div>`;
@@ -353,7 +353,7 @@ function dl(url, label, cls = 'btn btn-sm btn-link', icon = 'download') { return
 async function pageExports(el) {
   const path = qs().get('path') || '';
   const d = await api('GET', `/api/files?path=${enc(path)}`);
-  const latestStamp = d.is_vcenter ? d.entries.filter((e) => /^RVTools_export_all_.*\.xlsx$/.test(e.name)).map((e) => e.name).sort().pop() : null;
+  const latestStamp = d.is_vcenter ? d.latest_workbook : null;
   const latestUrl = `/api/files/latest?path=${enc(d.path)}`;
   const actions = [
     d.vcenters_below ? dl(latestUrl, d.is_vcenter ? 'Download latest export (ZIP)' : `Download latest export of ${plural(d.vcenters_below, 'vCenter')} (ZIP)`, 'btn btn-primary') : '',
@@ -391,7 +391,7 @@ async function pageExports(el) {
       }
     } else {
       name = `<span class="nm">${esc(e.name)}</span>${e.name === latestStamp ? ' <span class="label label-info">Latest</span>' : ''}`;
-      info = `<span class="muted">${{ xlsx: 'RVTools workbook', csv: 'CSV', log: 'Debug log', json: 'Collection summary' }[e.kind] || 'File'}</span>`;
+      info = `<span class="muted">${{ xlsx: 'Export workbook', csv: 'CSV', log: 'Debug log', json: 'Collection summary' }[e.kind] || 'File'}</span>`;
       act = `${['log', 'json', 'csv'].includes(e.kind) ? `<button class="btn btn-sm btn-link" data-view="${esc(e.path)}">${ic('eye')}View</button>` : ''}${dl(`/api/files/download?path=${p}`, 'Download')}`;
     }
     return `<tr class="${e.name === latestStamp ? 'latest' : ''}"><td><div class="name-cell">${kindIcon(e)}${name}</div></td><td>${info}</td><td class="nowrap">${e.dir ? (e.vcenter ? `${e.vcenter.vms} VMs · ${e.vcenter.hosts} hosts` : '') : fmtSize(e.size)}</td><td class="nowrap">${fmtTime(e.modified)}</td><td class="act">${act}</td></tr>`;
@@ -575,7 +575,7 @@ async function pageCollect(el) {
   const d = m.defaults;
   const usable = inputs.filter((i) => !i.error);
   const running = active.find((r) => r.kind === 'collect');
-  el.innerHTML = `${head('New collection', 'Every option of <span class="mono">veat-collector collect</span>. The defaults match the command line and RVTools.')}
+  el.innerHTML = `${head('New collection', 'Every option of <span class="mono">veat-collector collect</span>. The defaults match the command line.')}
     ${running ? alertBox('warn', `Collection <a href="#/runs/${esc(running.id)}">${esc(running.id)}</a> is still running. One collection runs at a time.`) : ''}
     ${usable.length ? '' : alertBox('info', 'Upload a vCenter list first: <a href="#/inputs">vCenter lists</a>.')}
     <div class="form-grid"><form class="clr-form clr-form-horizontal v-form" id="cf" novalidate>
@@ -584,7 +584,7 @@ async function pageCollect(el) {
         ${field('o-parallel', 'vCenters at the same time', `<input class="clr-input" type="number" id="o-parallel" min="1" max="50" value="${d.parallel}">`, '1 to 50')}
       </div>
       <div class="fieldset"><h3>${ic('lock')}Connection</h3>
-        ${toggle('o-verify', 'Verify vCenter certificates', d.verify_tls, 'Off skips certificate checks, like RVTools -BypassSSLCheck.')}
+        ${toggle('o-verify', 'Verify vCenter certificates', d.verify_tls, 'Off skips certificate checks (--bypass-ssl-check).')}
         <div class="clr-form-control" data-f="o-ca"><label class="clr-control-label">Trusted CA certificates</label><div class="clr-control-container">
           <div class="check-list" id="o-ca">${cas.length ? cas.map((c) => `<div class="clr-checkbox-wrapper"><input type="checkbox" class="clr-checkbox" id="ca-${esc(c.name)}" value="${esc(c.name)}"><label for="ca-${esc(c.name)}">${esc(c.name)} <span class="muted small">${esc(c.certs[0]?.subject || '')}</span></label></div>`).join('') : '<span class="muted">None uploaded: the system trust store is used.</span>'}</div>
           <span class="clr-subtext">Add your VMCA root certificates under <a href="#/certificates">Certificates</a>.</span></div></div>
@@ -593,14 +593,14 @@ async function pageCollect(el) {
       </div>
       <div class="fieldset"><h3>${ic('xls-file')}Output</h3>
         ${field('o-output', 'Output folder', `<input class="clr-input" id="o-output" placeholder="(Exports, the top folder)" value="${esc(d.output)}">`, 'Optional sub-folder of Exports, e.g. <span class="mono">2026-Q4</span>. Letters, digits, . - _')}
-        ${toggle('o-xlsx', 'RVTools workbook (.xlsx)', d.xlsx, 'RVTools_export_all_&lt;date&gt;.xlsx, 27 sheets.')}
-        ${toggle('o-csv', 'CSV files', d.csv, 'RVTools "Export all to csv" files in a folder named after the same export.')}
-        ${field('o-tz', 'Time zone for timestamps', tzOptions(m, d.timezone), 'RVTools writes the local time of the machine it runs on: pick the time zone of your Windows RVTools host to match it.')}
+        ${toggle('o-xlsx', 'Workbook (.xlsx)', d.xlsx, 'VEAT-Collector_export_all_&lt;date&gt;.xlsx, 27 sheets.')}
+        ${toggle('o-csv', 'CSV files', d.csv, 'One CSV file per sheet, in a folder named after the workbook of the same run.')}
+        ${field('o-tz', 'Time zone for timestamps', tzOptions(m, d.timezone), 'Timestamps and file names use this time zone; Photon OS servers usually run in UTC.')}
       </div>
       <div class="fieldset"><h3>${ic('details')}Content</h3>
-        ${toggle('o-tags', 'vSphere tags', !d.exclude_tags, 'Off = RVTools -ExcludeTags.')}
-        ${toggle('o-attrs', 'Custom attributes', !d.exclude_custom_annotations, 'Off = RVTools -ExcludeCustomAnnotations.')}
-        ${toggle('o-fileinfo', 'Datastore files (vFileInfo)', d.get_file_info, 'Browses every datastore, like RVTools -GetFileInfo. Slow on large estates; needs Datastore.Browse.')}
+        ${toggle('o-tags', 'vSphere tags', !d.exclude_tags, 'Off = --exclude-tags.')}
+        ${toggle('o-attrs', 'Custom attributes', !d.exclude_custom_annotations, 'Off = --exclude-custom-annotations.')}
+        ${toggle('o-fileinfo', 'Datastore files (vFileInfo)', d.get_file_info, 'Browses every datastore (--get-file-info). Slow on large estates; needs Datastore.Browse.')}
         ${toggle('o-write', 'Continue with write privileges', d.allow_write_privileges, '<b>Leave off.</b> On lets the collection run with an account that is not read-only.')}
       </div>
       <div class="fieldset"><h3>${ic('shield-check')}Anonymization</h3><p class="hint">Replaces VM names, VM IP addresses, ESX host names and ESX IP addresses with pseudonyms in every file.</p>
@@ -818,21 +818,21 @@ async function pageAnon(el) {
 // ---------------------------------------------------------------- tools
 async function pageTools(el) {
   const tab = qs().get('tab') || 'compare';
-  el.innerHTML = `${head('Compare & layout', 'Check an export against RVTools, and see every sheet and column the collector writes.')}
-    <div class="tabs-bar"><button data-t="compare" class="${tab === 'compare' ? 'active' : ''}">Compare with RVTools</button><button data-t="layout" class="${tab === 'layout' ? 'active' : ''}">Workbook layout</button></div><div id="tab"></div>`;
+  el.innerHTML = `${head('Compare & layout', 'Check an export against a reference export of the same vCenter, and see every sheet and column the collector writes.')}
+    <div class="tabs-bar"><button data-t="compare" class="${tab === 'compare' ? 'active' : ''}">Compare with a reference export</button><button data-t="layout" class="${tab === 'layout' ? 'active' : ''}">Workbook layout</button></div><div id="tab"></div>`;
   $$('.tabs-bar button', el).forEach((b) => { b.onclick = () => { location.hash = `#/tools?tab=${b.dataset.t}`; }; });
   const t = $('#tab', el);
   if (tab === 'layout') {
     const l = await api('GET', '/api/layout');
-    t.innerHTML = `<p class="muted">RVTools ${esc(l.rvtools)} layout: ${l.sheets.length} sheets in this order. Custom attributes and tag categories become extra columns where RVTools puts them.</p>
+    t.innerHTML = `<p class="muted">Workbook layout ${esc(l.layout)}: ${l.sheets.length} sheets in this order. Custom attributes and tag categories become extra columns at fixed places.</p>
       ${l.sheets.map((s) => `<details class="sheet"><summary>${ic('angle')}<span>${esc(s.sheet)}</span><span class="muted small">${s.columns.length} columns</span></summary><div class="cols">${s.columns.map((c) => `<span class="label">${esc(c)}</span>`).join('')}</div></details>`).join('')}`;
     return;
   }
   const ex = await api('GET', '/api/files/exports');
   t.innerHTML = `<div class="card"><div class="card-block">
-    <p class="muted mt-0">Run RVTools once against the same vCenter, upload its export here and pick the collector export to compare. The report lists missing, extra or misplaced columns per sheet and, with values, every column whose content differs (live counters are ignored).</p>
+    <p class="muted mt-0">Export the same vCenter with your existing inventory tool, upload that export here and pick the collector export to compare. The report lists missing, extra or misplaced columns per sheet and, with values, every column whose content differs (live counters are ignored).</p>
     <form class="clr-form clr-form-horizontal v-form" id="cmp" novalidate>
-      ${field('c-file', 'RVTools export (.xlsx)', '<input type="file" id="c-file" accept=".xlsx">')}
+      ${field('c-file', 'Reference export (.xlsx)', '<input type="file" id="c-file" accept=".xlsx">')}
       ${field('c-col', 'Collector export', ex.length ? select('c-col', ex.map((x) => [x.path, `${x.folder} · ${fmtStamp(x.stamp)} (${fmtSize(x.size)})`]), ex[0].path) : '<span class="muted">No collector exports yet.</span>')}
       ${toggle('c-values', 'Compare cell values too', true, 'Rows are matched by key columns (VM, host, datastore …).')}
       <div class="row-gap mt-18"><button class="btn btn-primary" type="submit" ${ex.length ? '' : 'disabled'}>${ic('two-way-arrows')}Compare</button><span id="c-busy"></span></div>
@@ -840,13 +840,13 @@ async function pageTools(el) {
   bindToggles(t);
   $('#cmp', t).onsubmit = async (e) => {
     e.preventDefault();
-    const f = $('#c-file', t).files[0]; if (!f) { toast('Choose the RVTools export', 'warn'); return; }
-    const fd = new FormData(); fd.append('collector', $('#c-col', t).value); fd.append('values', $('#c-values', t).checked ? '1' : '0'); fd.append('rvtools', f);
+    const f = $('#c-file', t).files[0]; if (!f) { toast('Choose the reference export', 'warn'); return; }
+    const fd = new FormData(); fd.append('collector', $('#c-col', t).value); fd.append('values', $('#c-values', t).checked ? '1' : '0'); fd.append('reference', f);
     const b = $('button[type=submit]', t); b.disabled = true; $('#c-busy', t).innerHTML = '<span class="spinner spinner-inline"></span> <span class="muted">Comparing…</span>';
     try {
       const r = await api('POST', '/api/compare', fd);
       $('#c-out', t).innerHTML = `<div class="section-title">${r.identical ? ic('success-standard', 'ok') : ic('warning-standard', 'warn')}${r.identical ? 'No differences found' : 'Differences found'}<span class="spacer"></span><button class="btn btn-sm btn-link" id="c-copy">${ic('copy')}Copy report</button></div>
-        <p class="muted small">${esc(r.rvtools)} ↔ ${esc(r.collector)}</p><pre class="code viewer">${esc(r.report)}</pre>`;
+        <p class="muted small">${esc(r.reference)} ↔ ${esc(r.collector)}</p><pre class="code viewer">${esc(r.report)}</pre>`;
       $('#c-copy', t).onclick = () => copyText(r.report);
     } catch (ex2) { $('#c-out', t).innerHTML = alertBox('error', esc(ex2.message)); } finally { b.disabled = false; $('#c-busy', t).innerHTML = ''; }
   };

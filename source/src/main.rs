@@ -1,4 +1,4 @@
-//! VEAT Collector — collects vCenter inventory into RVTools-layout exports for VEAT.
+//! VEAT-Collector — collects vCenter inventory into export workbooks for VEAT.
 
 mod anon;
 mod cell;
@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Parser)]
-#[command(name = "veat-collector", version, about = "Collects vCenter inventory into RVTools 4.8.2-layout exports for VEAT", long_about = None)]
+#[command(name = "veat-collector", version, about = "VEAT-Collector: collects vCenter inventory into export workbooks (layout 4.8.2) for VEAT", long_about = None)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -42,10 +42,10 @@ enum Cmd {
     Collect(CollectArgs),
     /// Check connectivity, login and read-only privileges only (writes nothing)
     Check(CheckArgs),
-    /// Compare an RVTools export with a VEAT Collector export of the same vCenter
+    /// Compare a reference export with a VEAT-Collector export of the same vCenter
     Compare {
-        /// Reference export produced by RVTools (.xlsx)
-        rvtools: PathBuf,
+        /// Reference export of the same vCenter (.xlsx)
+        reference: PathBuf,
         /// Export produced by veat-collector (.xlsx)
         collector: PathBuf,
         /// Also compare cell values row by row (rows matched by key columns)
@@ -68,7 +68,7 @@ enum Cmd {
 
 #[derive(Args, Clone)]
 struct TlsArgs {
-    /// Skip TLS certificate verification (like RVTools -BypassSSLCheck)
+    /// Skip TLS certificate verification
     #[arg(long, alias = "insecure")]
     bypass_ssl_check: bool,
     /// Extra trusted CA certificates (PEM), e.g. the vCenter VMCA root; repeatable
@@ -119,25 +119,25 @@ struct CollectArgs {
     /// Write the original-to-pseudonym mapping to this CSV (keep it private; never ship it with the exports)
     #[arg(long, value_name = "FILE", requires = "anonymize")]
     anon_map: Option<PathBuf>,
-    /// Also write RVTools "Export all to csv" files (RVTools_tab*.csv) per vCenter
+    /// Also write one CSV file per sheet (VEAT-Collector_tab<sheet>.csv) per vCenter
     #[arg(long)]
     csv: bool,
     /// Do not write the xlsx workbook (only with --csv)
     #[arg(long, requires = "csv")]
     no_xlsx: bool,
-    /// Do not export vSphere tags (like RVTools -ExcludeTags)
+    /// Do not export vSphere tags
     #[arg(long)]
     exclude_tags: bool,
-    /// Do not export custom attributes (like RVTools -ExcludeCustomAnnotations)
+    /// Do not export custom attributes
     #[arg(long)]
     exclude_custom_annotations: bool,
-    /// Populate vFileInfo by browsing every datastore (like RVTools -GetFileInfo; needs Datastore.Browse; slow)
+    /// Populate vFileInfo by browsing every datastore (needs Datastore.Browse; slow)
     #[arg(long)]
     get_file_info: bool,
     /// Continue when the account holds privileges beyond the Read-only role
     #[arg(long)]
     allow_write_privileges: bool,
-    /// Write timestamps in UTC instead of this machine's local time (RVTools uses local time)
+    /// Write timestamps in UTC instead of this machine's local time
     #[arg(long, conflicts_with = "timezone")]
     utc: bool,
     /// Time zone for timestamps and file names: local (default), UTC or an IANA name such as Asia/Riyadh
@@ -237,7 +237,7 @@ async fn real_main(cli: Cli) -> Result<i32> {
                 dvs_tags: vec!["<tag categories>".into()],
                 dvpg_tags: vec!["<tag categories>".into()],
             };
-            println!("RVTools {} workbook layout ({} sheets)\n", schema::RVTOOLS_VERSION, schema::ALL.len());
+            println!("{} workbook layout {} ({} sheets)\n", schema::PRODUCT, schema::LAYOUT_VERSION, schema::ALL.len());
             for s in schema::ALL {
                 let h = schema::headers(s, &d);
                 println!("{} ({} columns): {}\n", s.name(), h.len(), h.join(" | "));
@@ -249,7 +249,7 @@ async fn real_main(cli: Cli) -> Result<i32> {
             println!("{}", k.iter().map(|b| format!("{b:02x}")).collect::<String>());
             Ok(0)
         }
-        Cmd::Compare { rvtools, collector, values } => compare::run(&rvtools, &collector, values),
+        Cmd::Compare { reference, collector, values } => compare::run(&reference, &collector, values),
         Cmd::Check(a) => check(a).await,
         Cmd::Serve(a) => web::serve(a).await,
         Cmd::WebPassword(a) => web::web_password(a),

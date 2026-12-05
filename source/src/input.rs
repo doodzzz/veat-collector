@@ -142,5 +142,5 @@ pub fn load(path: &Path) -> Result<(Vec<Target>, Vec<String>)> {
 pub const TEMPLATE: &str = "# VEAT Collector vCenter list (keep this file private: chmod 600)\n\
 # fqdn: name used for TLS and in the output; ip: optional, used to connect when DNS is not available\n\
 fqdn,ip,username,password\n\
-vcenter01.example.local,10.0.0.10,svc-rvtools@vsphere.local,ChangeMe!\n\
-vcenter02.example.local,,EXAMPLE\\svc-rvtools,\"pass,with,commas\"\n";
+vcenter01.example.local,10.0.0.10,svc-veat@vsphere.local,ChangeMe!\n\
+vcenter02.example.local,,EXAMPLE\\svc-veat,\"pass,with,commas\"\n";

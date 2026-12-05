@@ -6,7 +6,7 @@ use anyhow::Result;
 /// The privileges of the built-in "Read-only" role.
 pub const READ_ONLY: &[&str] = &["System.Anonymous", "System.View", "System.Read"];
 
-/// Extra privileges tolerated because RVTools uses them for read-only data:
+/// Extra privileges tolerated because they only read data (vLicense, vFileInfo, storage policies):
 /// Global.Licenses (vLicense, Assigned License(s)) and Datastore.Browse (vFileInfo).
 pub const TOLERATED: &[&str] = &["Global.Licenses", "Datastore.Browse", "StorageProfile.View", "Cns.Searchable"];
 

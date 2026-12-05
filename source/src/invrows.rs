@@ -310,7 +310,7 @@ fn join_all(n: Option<&Node>, path: &str) -> String {
 
 pub fn vdatastore(inv: &Inv, d: &Dynamic, th: &Thresholds, health: &mut Health) -> Rows {
     let mut rows = Vec::new();
-    // VMs per datastore (templates excluded, as RVTools counts them).
+    // VMs per datastore (templates excluded).
     let mut per: HashMap<&str, (i64, i64)> = HashMap::new();
     for v in &inv.vms {
         if v.template {

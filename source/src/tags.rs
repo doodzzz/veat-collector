@@ -1,4 +1,4 @@
-//! vSphere tags through the vSphere Automation (CIS) REST API, as RVTools reads them.
+//! vSphere tags through the vSphere Automation (CIS) REST API.
 
 use crate::log::Log;
 use anyhow::{anyhow, Result};

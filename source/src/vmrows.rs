@@ -708,7 +708,7 @@ pub fn write_vm(c: &VmCtx, o: &ObjectContent, vmref: usize, book: &mut Book, hea
             }
         }
     }
-    // Performance tips (RVTools documentation, "VMWARE VM Performance optimization considerations").
+    // Performance tips ("VM performance optimization considerations" health checks).
     if powered == "poweredOn" && !is_template {
         let ncpu = cfg.and_then(|x| x.i("hardware.numCPU")).unwrap_or(0);
         let cps = cfg.and_then(|x| x.i("hardware.numCoresPerSocket")).unwrap_or(1);

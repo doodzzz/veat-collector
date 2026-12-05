@@ -688,10 +688,10 @@ impl Runs {
     }
 }
 
-/// Runs `veat-collector compare` on an uploaded RVTools export and a collector export.
-pub async fn compare(exe: &Path, rvtools: &Path, collector: &Path, values: bool) -> Result<(i32, String)> {
+/// Runs `veat-collector compare` on an uploaded reference export and a collector export.
+pub async fn compare(exe: &Path, reference: &Path, collector: &Path, values: bool) -> Result<(i32, String)> {
     let mut cmd = tokio::process::Command::new(exe);
-    cmd.arg("compare").arg(rvtools).arg(collector);
+    cmd.arg("compare").arg(reference).arg(collector);
     if values {
         cmd.arg("--values");
     }
@@ -706,8 +706,8 @@ pub async fn compare(exe: &Path, rvtools: &Path, collector: &Path, values: bool)
         text.truncate(4 * 1024 * 1024);
         text.push_str("\n… report truncated at 4 MB");
     }
-    let rvname = rvtools.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    Ok((out.status.code().unwrap_or(1), text.replace(&rvtools.display().to_string(), &rvname)))
+    let refname = reference.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    Ok((out.status.code().unwrap_or(1), text.replace(&reference.display().to_string(), &refname)))
 }
 
 #[allow(dead_code)]

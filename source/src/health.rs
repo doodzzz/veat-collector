@@ -1,5 +1,4 @@
-//! vHealth rows. RVTools derives these itself; the checks and wording follow the
-//! RVTools 4.8.2 documentation ("There are 24 possible Health Check messages").
+//! vHealth rows: derived by the collector (24 possible health check messages, layout 4.8.2).
 
 #[derive(Clone, Debug)]
 pub struct Thresholds {

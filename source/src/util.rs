@@ -4,7 +4,7 @@ use anyhow::{bail, Result};
 use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDateTime, Offset, TimeZone, Timelike, Utc};
 use std::sync::OnceLock;
 
-/// The time zone timestamps are written in. RVTools writes the local time of the machine it runs on;
+/// The time zone timestamps are written in: the local time of this machine by default;
 /// `--timezone` (or `--utc`) picks another zone without depending on the system's tz database.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Zone {
@@ -76,7 +76,7 @@ pub fn time(s: Option<&str>) -> Option<NaiveDateTime> {
         .or_else(|| DateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f%z").ok())
         .map(|d| d.with_timezone(&Utc))
         .or_else(|| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f").ok().map(|n| n.and_utc()))?;
-    // Truncate to whole seconds, as RVTools shows them.
+    // Truncate to whole seconds, as the layout shows them.
     let dt = DateTime::<Utc>::from_timestamp(dt.timestamp(), 0)?;
     // vSphere reports unset times as 0001-01-01 or 1970-01-01; Excel cannot hold dates before 1900.
     if dt.year() < 1971 {
@@ -91,7 +91,7 @@ pub fn now_local() -> NaiveDateTime {
 
 pub const MIB: f64 = 1_048_576.0;
 
-/// Bytes to whole MiB (RVTools writes integer MiB).
+/// Bytes to whole MiB (the layout uses integer MiB).
 pub fn mib(bytes: Option<i64>) -> Option<i64> {
     bytes.map(|b| (b as f64 / MIB).round() as i64)
 }

@@ -1,4 +1,4 @@
-//! Collects one vCenter end to end and writes its RVTools-layout export.
+//! Collects one vCenter end to end and writes its export workbook.
 
 use crate::anon::Anon;
 use crate::cell::Cell;
@@ -215,7 +215,7 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
                     out.warnings.push(w);
                 }
                 if !pc.tolerated.is_empty() {
-                    log.info(format!("account also holds read-oriented privileges used by RVTools: {}", pc.tolerated.join(", ")));
+                    log.info(format!("account also holds read-only privileges used for vLicense/vFileInfo: {}", pc.tolerated.join(", ")));
                 }
                 if !pc.read_only() {
                     let msg = format!(
@@ -303,8 +303,9 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
 
         // 6. Workbook (and the CSV folder of the same run, named after the same timestamp).
         let stamp = util::now_fixed().format("%Y-%m-%d_%H.%M.%S").to_string();
-        let xlsx_path = dir.join(format!("RVTools_export_all_{stamp}.xlsx"));
-        let csv_dir = if o.csv { Some(dir.join(format!("RVTools_export_all_{stamp}_csv"))) } else { None };
+        let prefix = schema::export_prefix();
+        let xlsx_path = dir.join(format!("{prefix}{stamp}.xlsx"));
+        let csv_dir = if o.csv { Some(dir.join(format!("{prefix}{stamp}_csv"))) } else { None };
         // rust_xlsxwriter panics when it cannot create its temporary files: turn that into an error
         let mut book = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Book::create(&xlsx_path, csv_dir.as_deref(), dir, &d, o.xlsx)))
             .map_err(|_| anyhow!("cannot create the workbook's temporary files in {} (disk full or too many open files?)", dir.display()))??;
@@ -364,8 +365,8 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
         book.row(
             Sheet::VMetaData,
             &[
-                Cell::s(schema::RVTOOLS_MAJOR),
-                Cell::s(schema::RVTOOLS_VERSION),
+                Cell::from(schema::major_version()),
+                Cell::s(env!("CARGO_PKG_VERSION")),
                 Cell::D(util::now_local()),
                 Cell::from(inv.server.clone()),
             ],

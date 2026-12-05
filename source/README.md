@@ -1,11 +1,11 @@
-# VEAT Collector 1.1.0
+# VEAT Collector 1.2.0
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
 one, an **inventory workbook in the 27-sheet layout VEAT imports** (layout version 4.8.2,
-`*_export_all_<date>.xlsx`). Written in Rust; one self-contained binary for Photon OS
-(no Python, no OpenSSL, no Windows).
+`VEAT-Collector_export_all_<date>.xlsx`). Written in Rust; one self-contained binary for
+Photon OS (no Python, no OpenSSL, no Windows).
 
-New in 1.1.0: a **web service** (HTTPS, administrator login, VCF Operations look) to
+Since 1.1.0: a **web service** (HTTPS, administrator login, VCF Operations look) to
 browse and download the collected files, one by one or the latest export of every
 vCenter in one ZIP, and to run collections with every command-line option from the
 browser. See *Web service* below.
@@ -17,12 +17,12 @@ veat-collector collect -i vcenters.csv -o /var/lib/veat-collector/exports
 ```
 exports/
 ├── vcenter01.example.local/
-│   ├── *_export_all_2026-12-05_09.14.03.xlsx       ← import this into VEAT
-│   ├── *_export_all_2026-12-05_09.14.03_csv/       ← only with --csv (same run)
-│   ├── veat-collector-debug.log                    ← per-vCenter debug log
-│   └── collection-summary.json                     ← counts, timings, warnings
+│   ├── VEAT-Collector_export_all_2026-12-05_09.14.03.xlsx  ← import this into VEAT
+│   ├── VEAT-Collector_export_all_2026-12-05_09.14.03_csv/  ← only with --csv (same run)
+│   ├── veat-collector-debug.log                            ← per-vCenter debug log
+│   └── collection-summary.json                             ← counts, timings, warnings
 ├── vcenter02.example.local/ …
-└── veat-collector-summary_2026-12-05_09.15.40.csv  ← one line per vCenter
+└── veat-collector-summary_2026-12-05_09.15.40.csv          ← one line per vCenter
 ```
 
 ## Contents of this release
@@ -33,7 +33,7 @@ exports/
 | `install.sh`, `uninstall.sh` | Installer for Photon OS (works offline; nothing is downloaded). Sets up the web service. |
 | `packaging/` | systemd unit and configuration template of the web service. |
 | `examples/vcenters.csv` | CSV template. |
-| `docs/` | Workbook layout reference: every sheet and column written, and how faithful each area is. |
+| `docs/WORKBOOK-LAYOUT.md` | Every sheet and column written, and how faithful each area is. |
 | `source/` | Full source with **every Rust dependency vendored** (`source/vendor`, Linux x86_64 only, without the crates' own test suites), so the binary can be rebuilt with no internet access. |
 | `scripts/build-from-source.sh` | Rebuilds `bin/veat-collector` from `source/` (offline). |
 | `SHA256SUMS` | Checksums of the files above. |
@@ -41,14 +41,14 @@ exports/
 ## Install on Photon OS
 
 ```bash
-tar xzf veat-collector-1.1.0.tar.gz
-cd veat-collector-1.1.0
+tar xzf veat-collector-1.2.0.tar.gz
+cd veat-collector-1.2.0
 sudo ./install.sh            # verifies checksums and glibc, installs, starts the web service
 ```
 
 The installer:
 
-* puts the binary in `/opt/veat-collector/releases/1.1.0` (with a `current` link and
+* puts the binary in `/opt/veat-collector/releases/1.2.0` (with a `current` link and
   `/usr/local/bin/veat-collector`);
 * creates the service account `veat-collector` (group first, as Photon OS needs),
   `/etc/veat-collector/web.toml` (port 8443) and `/var/lib/veat-collector/` (exports and
@@ -61,8 +61,9 @@ The installer:
 * keeps `/etc/veat-collector/vcenters.csv` (mode 0600, root only) for command-line runs.
 
 Options: `--port N`, `--cert-name NAME` (extra name for the certificate), `--no-web`
-(command line only), `--no-firewall`, `-y` (no questions). Upgrading from 1.0.0: run the
-1.1.0 `install.sh`; existing exports are kept and made readable by the web service.
+(command line only), `--no-firewall`, `-y` (no questions). Upgrading from 1.0.0 or 1.1.0: run
+the new `install.sh`; existing exports are kept, made readable by the web service and still
+recognised (their workbooks keep the old file names).
 `sudo ./uninstall.sh` removes the program and the web service; add `--purge` to also
 remove `/etc/veat-collector`, `/var/lib/veat-collector` and the service account. Nothing
 is downloaded, so the same bundle works online and offline.
@@ -166,7 +167,7 @@ veat-collector collect -i /etc/veat-collector/vcenters.csv -o /var/lib/veat-coll
 | `-p, --parallel N` | 50 | vCenters collected at the same time (1–50). More rows than that are queued. |
 | `--ca-bundle FILE` | – | Trust the vCenter VMCA root (download `https://<vcenter>/certs/download.zip`, use the `.0` / PEM file). Repeatable. |
 | `--bypass-ssl-check` | off | Skip certificate checks. Certificates are verified by default. |
-| `--csv` | off | Also write one CSV file per sheet (`*_tab<sheet>.csv`) in `*_export_all_<date>_csv/`, named after the workbook of the same run. |
+| `--csv` | off | Also write one CSV file per sheet (`VEAT-Collector_tab<sheet>.csv`) in `VEAT-Collector_export_all_<date>_csv/`, named after the workbook of the same run. |
 | `--no-xlsx` | off | Only the CSV files (with `--csv`). |
 | `--anonymize` | off | See *Anonymization*. |
 | `--exclude-tags`, `--exclude-custom-annotations` | off | Leave out vSphere tags or custom attributes. |
@@ -249,12 +250,15 @@ in the same order, the same column headers in the same order, custom attributes 
 categories as extra columns in their expected places, native number/date/boolean cells,
 the expected units (MiB, MHz, integer MiB and %) and value conventions (resource-pool and
 folder paths, `vmx-<n>` written as a number, `Anti Affinity`, `-1` for unlimited,
-templates excluded from host VM counts …), a `vMetaData` sheet (`4.8` / `4.8.2.1`) and
-the expected file name. VEAT 1.4.0's own importer reads it without changes (tested).
+templates excluded from host VM counts …) and a `vMetaData` sheet that names
+VEAT-Collector and its version. VEAT 1.4.0's own importer reads the workbook without
+changes (tested). Two things VEAT 1.4.0 does not know yet: it shows no tool version for
+these exports (it looks for the former vMetaData column names), and it does not recognise
+`VEAT-Collector_tab<sheet>.csv` files in a ZIP of CSV files; import the workbook.
 
 Areas that are computed rather than read from vCenter can differ in detail: vHealth
 message wording, `Internal Sort Column`, `VMRef`, and the naming of tag columns. The
-layout reference in `docs/` lists every column and these notes. To verify against your
+`docs/WORKBOOK-LAYOUT.md` reference lists every column and these notes. To verify against your
 environment, export one vCenter with your existing inventory tool and compare:
 
 ```bash
@@ -284,8 +288,8 @@ Rust 1.97 and zig as linker (`--glibc217`) so that it runs on glibc 2.17 and new
 
 | File | Content |
 | --- | --- |
-| `*_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (27 sheets). |
-| `*_export_all_YYYY-MM-DD_HH.MM.SS_csv/*_tab<sheet>.csv` | With `--csv`: one CSV per sheet (1.0.0 wrote them to `csv/`). |
+| `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (27 sheets). |
+| `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS_csv/VEAT-Collector_tab<sheet>.csv` | With `--csv`: one CSV per sheet (1.0.0 wrote them to `csv/`). |
 | `veat-collector-debug.log` | Debug log (appended on every run). |
 | `collection-summary.json` | Status, counts, timings, warnings, account, privilege verdict. |
 

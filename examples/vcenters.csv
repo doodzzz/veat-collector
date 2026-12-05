@@ -1,5 +1,5 @@
 # VEAT Collector vCenter list (keep this file private: chmod 600)
 # fqdn: name used for TLS and in the output; ip: optional, used to connect when DNS is not available
 fqdn,ip,username,password
-vcenter01.example.local,10.0.0.10,svc-rvtools@vsphere.local,ChangeMe!
-vcenter02.example.local,,EXAMPLE\svc-rvtools,"pass,with,commas"
+vcenter01.example.local,10.0.0.10,svc-veat@vsphere.local,ChangeMe!
+vcenter02.example.local,,EXAMPLE\svc-veat,"pass,with,commas"

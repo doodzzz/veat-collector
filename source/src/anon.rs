@@ -120,7 +120,7 @@ impl Anon {
         })
     }
 
-    /// A list of addresses as RVTools writes them ("a, b" / "a,b" / "a b").
+    /// A list of addresses as the layout writes them ("a, b" / "a,b" / "a b").
     #[allow(dead_code)]
     pub fn ip_list(&self, s: &str) -> String {
         let mut out = String::with_capacity(s.len());

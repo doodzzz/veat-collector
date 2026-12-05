@@ -1,4 +1,4 @@
-//! `compare`: checks a VEAT Collector export against an RVTools export of the same vCenter.
+//! `compare`: checks a VEAT-Collector export against a reference export of the same vCenter.
 
 use anyhow::{Context, Result};
 use calamine::{open_workbook_auto, Data, Reader};
@@ -69,7 +69,7 @@ fn volatile(col: &str) -> bool {
             | "Overhead" | "Consumed" | "Consumed Overhead" | "Private" | "Shared" | "Swapped" | "Ballooned" | "Active"
             | "CPU usage %" | "Memory usage %" | "VM Used memory" | "VM Memory Swapped" | "VM Memory Ballooned"
             | "In Use MiB" | "Free MiB" | "Free %" | "Consumed MiB" | "Provisioned MiB" | "Unshared MiB" | "Num VMotions"
-            | "Internal Sort Column" | "VMRef" | "xlsx creation datetime" | "RVTools version" | "RVTools major version"
+            | "Internal Sort Column" | "VMRef" | "xlsx creation datetime"
     ) || col.starts_with("QS ")
         || col.starts_with("CPU maxUsage")
         || col.starts_with("CPU overallUsage")
@@ -81,10 +81,15 @@ pub fn run(rv: &Path, ours: &Path, values: bool) -> Result<i32> {
     let a = load(rv)?;
     let b = load(ours)?;
     let mut problems = 0usize;
-    println!("Reference (RVTools): {}", rv.display());
-    println!("Collector export:    {}\n", ours.display());
+    println!("Reference export: {}", rv.display());
+    println!("Collector export: {}\n", ours.display());
     let a_order: Vec<&String> = a.keys().collect();
     for name in a_order {
+        if name == "vMetaData" {
+            // describes the program that wrote each file, so it always differs
+            println!("[vMetaData] skipped (it names the program that wrote each file)");
+            continue;
+        }
         let (ha, ra) = &a[name];
         let Some((hb, rb)) = b.get(name) else {
             println!("[{name}] MISSING in the collector export");
@@ -97,14 +102,14 @@ pub fn run(rv: &Path, ours: &Path, values: bool) -> Result<i32> {
         let common_b: Vec<&String> = hb.iter().filter(|h| ha.contains(h)).collect();
         let order_ok = common_a == common_b;
         let status = if missing.is_empty() && extra.is_empty() && order_ok { "headers identical" } else { "headers DIFFER" };
-        println!("[{name}] {status}; rows: RVTools {} / collector {}", ra.len(), rb.len());
+        println!("[{name}] {status}; rows: reference {} / collector {}", ra.len(), rb.len());
         if !missing.is_empty() {
             problems += 1;
-            println!("    columns only in RVTools:   {}", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" | "));
+            println!("    columns only in the reference: {}", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" | "));
         }
         if !extra.is_empty() {
             problems += 1;
-            println!("    columns only in collector: {}", extra.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" | "));
+            println!("    columns only in the collector: {}", extra.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" | "));
         }
         if !order_ok {
             problems += 1;
@@ -125,7 +130,7 @@ pub fn run(rv: &Path, ours: &Path, values: bool) -> Result<i32> {
             let only_a = ia.keys().filter(|k| !ib.contains_key(*k)).count();
             let only_b = ib.keys().filter(|k| !ia.contains_key(*k)).count();
             if only_a + only_b > 0 {
-                println!("    rows only in RVTools: {only_a}, only in collector: {only_b}");
+                println!("    rows only in the reference: {only_a}, only in the collector: {only_b}");
             }
             let mut diffs: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
             for (k, i) in &ia {
@@ -142,7 +147,7 @@ pub fn run(rv: &Path, ours: &Path, values: bool) -> Result<i32> {
                         let e = diffs.entry(col.to_string()).or_default();
                         e.0 += 1;
                         if e.1.len() < 3 {
-                            e.1.push(format!("{k}: RVTools='{va}' collector='{vb}'"));
+                            e.1.push(format!("{k}: reference='{va}' collector='{vb}'"));
                         }
                     }
                 }

@@ -151,7 +151,7 @@ pub async fn collect_hosts(
     .await?;
     out.count = hosts.len();
 
-    // VM density per host, as RVTools counts it (templates excluded; running VMs for the load figures).
+    // VM density per host (templates excluded; running VMs for the load figures).
     let mut dens: HashMap<&str, Density> = HashMap::new();
     for v in &inv.vms {
         if v.template {

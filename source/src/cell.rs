@@ -33,7 +33,7 @@ impl Cell {
         v.map(Cell::D).unwrap_or(Cell::E)
     }
 
-    /// Text form used by the CSV export (RVTools/.NET conventions).
+    /// Text form used by the CSV export (.NET conventions: True/False, yyyy/MM/dd).
     pub fn to_csv(&self) -> String {
         match self {
             Cell::E => String::new(),

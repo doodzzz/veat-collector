@@ -1,4 +1,4 @@
-//! Streams rows into an RVTools-layout xlsx workbook (and optional CSV files).
+//! Streams rows into the xlsx export workbook (and optional CSV files).
 
 use crate::cell::Cell;
 use crate::schema::{self, Dynamic, Sheet, ALL};
@@ -42,11 +42,11 @@ impl Book {
             let mut w = Workbook::new();
             w.set_tempdir(tmpdir).context("cannot use the output directory for temporary files")?;
             let props = DocProperties::new()
-                .set_author("RVTools")
+                .set_author(schema::PRODUCT)
                 .set_comment(concat!(
-                    "Produced by VEAT Collector ",
+                    "Produced by VEAT-Collector ",
                     env!("CARGO_PKG_VERSION"),
-                    " in the RVTools 4.8.2 workbook layout"
+                    ", workbook layout 4.8.2"
                 ))
                 .set_company("");
             w.set_properties(&props);

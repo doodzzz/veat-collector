@@ -127,7 +127,7 @@ impl Inv {
         None
     }
 
-    /// RVTools folder path of a VM folder: "/DC" for the datacenter's VM folder,
+    /// Folder path of a VM folder as the layout writes it: "/DC" for the datacenter's VM folder,
     /// "/DC/Sub/Folder" below it.
     pub fn folder_path(&self, folder_id: &str) -> String {
         let Some((dc, chain)) = self.path_below_dc(folder_id) else { return String::new() };
@@ -144,7 +144,7 @@ impl Inv {
         out
     }
 
-    /// RVTools resource pool path: "/DC/Cluster/Resources/Pool" (the datacenter's host
+    /// Resource pool path as the layout writes it: "/DC/Cluster/Resources/Pool" (the datacenter's host
     /// folder is left out; nested host folders are kept).
     pub fn pool_path(&self, pool_id: &str) -> String {
         let Some((dc, chain)) = self.path_below_dc(pool_id) else { return String::new() };
@@ -359,7 +359,7 @@ pub async fn gather(vim: &Vim, root: &MoRef, anon: Option<&Anon>, server: &str) 
         }
     }
 
-    // Licenses: a read-only account normally cannot read them (RVTools shows none either).
+    // Licenses: a read-only account normally cannot read them.
     if let Some(lm) = sc.license_manager.clone() {
         match vim.retrieve_one(&lm, &["licenses"]).await {
             Ok(Some(o)) => {
@@ -367,7 +367,7 @@ pub async fn gather(vim: &Vim, root: &MoRef, anon: Option<&Anon>, server: &str) 
                     inv.licenses = l.children.clone();
                 }
                 if !o.missing.is_empty() {
-                    log.info(format!("licenses not visible to this account ({}); vLicense stays empty, as in RVTools with a read-only role", o.missing[0].1));
+                    log.info(format!("licenses not visible to this account ({}); vLicense stays empty with a read-only role", o.missing[0].1));
                 }
             }
             Ok(None) => {}
@@ -422,7 +422,7 @@ pub async fn gather(vim: &Vim, root: &MoRef, anon: Option<&Anon>, server: &str) 
     )
     .await
     .context("cannot list virtual machines")?;
-    // RVTools lists VMs by name.
+    // VMs are listed by name.
     vms.sort_by(|a, b| sort_key(&a.name).cmp(&sort_key(&b.name)).then(a.id.cmp(&b.id)));
     inv.vm_pos = vms.iter().enumerate().map(|(i, v)| (v.id.clone(), i)).collect();
     inv.vms = vms;
