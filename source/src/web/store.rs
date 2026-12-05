@@ -1,0 +1,261 @@
+//! Uploaded vCenter lists, CA bundles, the anonymization key and the anonymization maps.
+
+use super::config::{random_bytes, set_mode, write_private, WebConfig};
+use super::tlscert;
+use crate::input;
+use anyhow::{bail, Context, Result};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// A safe file name: letters, digits, dot, dash, underscore; forced extension.
+pub fn safe_name(raw: &str, ext: &str) -> Result<String> {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let stem = base.strip_suffix(&format!(".{ext}")).or_else(|| base.strip_suffix(&format!(".{}", ext.to_uppercase()))).unwrap_or(base);
+    let clean: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+        .collect();
+    let clean = clean.trim_matches(|c| c == '.' || c == '_').to_string();
+    if clean.is_empty() {
+        bail!("choose a file name with letters or digits");
+    }
+    if clean.len() > 80 {
+        bail!("the file name is too long (80 characters at most)");
+    }
+    Ok(format!("{clean}.{ext}"))
+}
+
+fn modified(p: &Path) -> i64 {
+    std::fs::metadata(p)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn files_with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some(ext) && p.is_file()).collect())
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+pub fn named(dir: &Path, name: &str, ext: &str) -> Result<PathBuf> {
+    let n = safe_name(name, ext)?;
+    if n != name {
+        bail!("unknown file '{name}'");
+    }
+    let p = dir.join(&n);
+    if !p.is_file() {
+        bail!("'{name}' does not exist");
+    }
+    Ok(p)
+}
+
+// ------------------------------------------------------------------ vCenter lists
+
+#[derive(Serialize)]
+pub struct InputInfo {
+    pub name: String,
+    pub vcenters: usize,
+    pub size: u64,
+    pub uploaded: i64,
+    pub warnings: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct InputRow {
+    pub fqdn: String,
+    pub ip: String,
+    pub port: u16,
+    pub username: String,
+    pub password: &'static str,
+}
+
+pub fn inputs(cfg: &WebConfig) -> Vec<InputInfo> {
+    files_with_ext(&cfg.inputs(), "csv")
+        .into_iter()
+        .map(|p| {
+            let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            let (vcenters, warnings, error) = match input::load(&p) {
+                Ok((t, w)) => (t.len(), w.into_iter().filter(|x| !x.contains("readable by other users")).collect(), None),
+                Err(e) => (0, vec![], Some(format!("{e:#}"))),
+            };
+            InputInfo { name: p.file_name().unwrap().to_string_lossy().to_string(), vcenters, size, uploaded: modified(&p), warnings, error }
+        })
+        .collect()
+}
+
+/// Validates an uploaded CSV with the same parser `collect` uses, then stores it (mode 0600).
+pub fn save_input(cfg: &WebConfig, name: &str, bytes: &[u8], replace: bool) -> Result<InputInfo> {
+    if bytes.len() > 1024 * 1024 {
+        bail!("the file is larger than 1 MB");
+    }
+    let name = safe_name(name, "csv")?;
+    let dest = cfg.inputs().join(&name);
+    if dest.exists() && !replace {
+        bail!("a vCenter list named '{name}' already exists: delete it first or tick 'Replace'");
+    }
+    let tmp = cfg.tmp().join(format!("upload-{}.csv", hex(&random_bytes::<8>())));
+    write_private(&tmp, bytes, 0o600, &cfg.data)?;
+    let parsed = input::load(&tmp);
+    let res = match parsed {
+        Ok((t, w)) => {
+            if t.is_empty() {
+                Err(anyhow::anyhow!("the file contains no vCenter lines"))
+            } else if t.len() > 500 {
+                Err(anyhow::anyhow!("the file lists {} vCenters (500 at most)", t.len()))
+            } else {
+                std::fs::rename(&tmp, &dest).with_context(|| format!("cannot store {}", dest.display()))?;
+                set_mode(&dest, 0o600);
+                Ok(InputInfo { name, vcenters: t.len(), size: bytes.len() as u64, uploaded: modified(&dest), warnings: w.into_iter().filter(|x| !x.contains("readable by other users")).collect(), error: None })
+            }
+        }
+        Err(e) => Err(anyhow::anyhow!("{}", format!("{e:#}").replace(&tmp.display().to_string(), &name))),
+    };
+    let _ = std::fs::remove_file(&tmp);
+    res
+}
+
+/// The list without passwords.
+pub fn preview_input(cfg: &WebConfig, name: &str) -> Result<(Vec<InputRow>, Vec<String>)> {
+    let p = named(&cfg.inputs(), name, "csv")?;
+    let (t, w) = input::load(&p)?;
+    Ok((
+        t.into_iter()
+            .map(|t| InputRow {
+                fqdn: t.fqdn.clone(),
+                ip: t.ip.map(|i| i.to_string()).unwrap_or_default(),
+                port: t.port,
+                username: t.username.clone(),
+                password: "••••••••",
+            })
+            .collect(),
+        w.into_iter().filter(|x| !x.contains("readable by other users")).collect(),
+    ))
+}
+
+// ------------------------------------------------------------------ CA bundles
+
+#[derive(Serialize)]
+pub struct CaInfo {
+    pub name: String,
+    pub size: u64,
+    pub uploaded: i64,
+    pub certs: Vec<tlscert::CertInfo>,
+}
+
+pub fn ca_list(cfg: &WebConfig) -> Vec<CaInfo> {
+    files_with_ext(&cfg.ca(), "pem")
+        .into_iter()
+        .map(|p| {
+            let b = std::fs::read(&p).unwrap_or_default();
+            let certs = tlscert::certs_from_pem(&b).map(|v| v.iter().filter_map(|c| tlscert::info_der(c).ok()).collect()).unwrap_or_default();
+            CaInfo { name: p.file_name().unwrap().to_string_lossy().to_string(), size: b.len() as u64, uploaded: modified(&p), certs }
+        })
+        .collect()
+}
+
+pub fn save_ca(cfg: &WebConfig, name: &str, bytes: &[u8]) -> Result<CaInfo> {
+    if bytes.len() > 1024 * 1024 {
+        bail!("the file is larger than 1 MB");
+    }
+    let certs = tlscert::certs_from_pem(bytes)?;
+    let infos: Vec<tlscert::CertInfo> = certs.iter().map(|c| tlscert::info_der(c)).collect::<Result<_>>()?;
+    let lower = name.to_ascii_lowercase();
+    let base = lower.strip_suffix(".crt").or_else(|| lower.strip_suffix(".cer")).map(|_| &name[..name.len() - 4]).unwrap_or(name);
+    let name = safe_name(base, "pem")?;
+    let dest = cfg.ca().join(&name);
+    write_private(&dest, bytes, 0o640, &cfg.data)?;
+    Ok(CaInfo { name, size: bytes.len() as u64, uploaded: modified(&dest), certs: infos })
+}
+
+// ------------------------------------------------------------------ anonymization
+
+#[derive(Serialize)]
+pub struct KeyInfo {
+    pub exists: bool,
+    pub created: i64,
+    pub fingerprint: String,
+}
+
+pub fn key_info(cfg: &WebConfig) -> KeyInfo {
+    match std::fs::read(cfg.anon_key()) {
+        Ok(b) => KeyInfo { exists: true, created: modified(&cfg.anon_key()), fingerprint: hex(&Sha256::digest(&b)[..6]) },
+        Err(_) => KeyInfo { exists: false, created: 0, fingerprint: String::new() },
+    }
+}
+
+/// Creates the stable anonymization key if missing (or a new one when `replace`; the old one is kept as a backup).
+pub fn ensure_key(cfg: &WebConfig, replace: bool) -> Result<KeyInfo> {
+    let p = cfg.anon_key();
+    if p.exists() && !replace {
+        return Ok(key_info(cfg));
+    }
+    if p.exists() {
+        let bak = cfg.keys().join(format!("anon.key.{}.old", chrono::Utc::now().format("%Y%m%d%H%M%S")));
+        std::fs::rename(&p, &bak)?;
+    }
+    let k = crate::anon::random_key();
+    write_private(&p, format!("{}\n", hex(&k)).as_bytes(), 0o600, &cfg.data)?;
+    Ok(key_info(cfg))
+}
+
+/// Installs a key made with `veat-collector keygen` (same pseudonyms as earlier command-line runs).
+pub fn upload_key(cfg: &WebConfig, bytes: &[u8]) -> Result<KeyInfo> {
+    if bytes.len() > 4096 {
+        bail!("a key file is a short line of text (veat-collector keygen); this file is too large");
+    }
+    if bytes.iter().filter(|b| !b.is_ascii_whitespace()).count() < 16 {
+        bail!("the key is too short (use `veat-collector keygen` to make one)");
+    }
+    let p = cfg.anon_key();
+    if p.exists() {
+        let bak = cfg.keys().join(format!("anon.key.{}.old", chrono::Utc::now().format("%Y%m%d%H%M%S")));
+        std::fs::rename(&p, &bak)?;
+    }
+    write_private(&p, bytes, 0o600, &cfg.data)?;
+    Ok(key_info(cfg))
+}
+
+#[derive(Serialize)]
+pub struct MapInfo {
+    pub name: String,
+    pub size: u64,
+    pub created: i64,
+    pub entries: usize,
+}
+
+pub fn maps(cfg: &WebConfig) -> Vec<MapInfo> {
+    let mut v: Vec<MapInfo> = files_with_ext(&cfg.maps(), "csv")
+        .into_iter()
+        .map(|p| {
+            let entries = std::fs::read_to_string(&p).map(|s| s.lines().count().saturating_sub(1)).unwrap_or(0);
+            MapInfo { name: p.file_name().unwrap().to_string_lossy().to_string(), size: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0), created: modified(&p), entries }
+        })
+        .collect();
+    v.sort_by_key(|m| std::cmp::Reverse(m.created));
+    v
+}
+
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn names() {
+        assert_eq!(safe_name("prod vCenters.csv", "csv").unwrap(), "prod_vCenters.csv");
+        assert_eq!(safe_name("C:\\Users\\me\\list.CSV", "csv").unwrap(), "list.csv");
+        assert_eq!(safe_name("../../etc/passwd", "csv").unwrap(), "passwd.csv");
+        assert!(safe_name("...", "csv").is_err());
+        assert_eq!(safe_name("vmca.pem", "pem").unwrap(), "vmca.pem");
+    }
+}

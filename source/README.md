@@ -1,9 +1,14 @@
-# VEAT Collector 1.0.0
+# VEAT Collector 1.1.0
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
 one, an **RVTools 4.8.2-layout export** (`RVTools_export_all_<date>.xlsx`) that VEAT
 imports like a real RVTools file. Written in Rust; one self-contained binary for
 Photon OS (no Python, no OpenSSL, no Windows).
+
+New in 1.1.0: a **web service** (HTTPS, administrator login, VCF Operations look) to
+browse and download the collected files, one by one or the latest export of every
+vCenter in one ZIP, and to run collections with every command-line option from the
+browser. See *Web service* below.
 
 ```
 veat-collector collect -i vcenters.csv -o /var/lib/veat-collector/exports
@@ -12,12 +17,12 @@ veat-collector collect -i vcenters.csv -o /var/lib/veat-collector/exports
 ```
 exports/
 ├── vcenter01.example.local/
-│   ├── RVTools_export_all_2026-12-05_09.14.03.xlsx   ← import this into VEAT
-│   ├── veat-collector-debug.log                       ← per-vCenter debug log
-│   ├── collection-summary.json                        ← counts, timings, warnings
-│   └── csv/RVTools_tabvInfo.csv …                     ← only with --csv
+│   ├── RVTools_export_all_2026-12-05_09.14.03.xlsx      ← import this into VEAT
+│   ├── RVTools_export_all_2026-12-05_09.14.03_csv/      ← only with --csv (same run)
+│   ├── veat-collector-debug.log                          ← per-vCenter debug log
+│   └── collection-summary.json                           ← counts, timings, warnings
 ├── vcenter02.example.local/ …
-└── veat-collector-summary_2026-12-05_09.15.40.csv     ← one line per vCenter
+└── veat-collector-summary_2026-12-05_09.15.40.csv        ← one line per vCenter
 ```
 
 ## Contents of this release
@@ -25,29 +30,80 @@ exports/
 | Path | What it is |
 | --- | --- |
 | `bin/veat-collector` | Prebuilt x86_64 binary. Needs only glibc ≥ 2.17 (Photon OS 3, 4 and 5 all qualify); TLS is built in (rustls), so no OpenSSL. |
-| `install.sh`, `uninstall.sh` | Installer for Photon OS (works offline; nothing is downloaded). |
+| `install.sh`, `uninstall.sh` | Installer for Photon OS (works offline; nothing is downloaded). Sets up the web service. |
+| `packaging/` | systemd unit and configuration template of the web service. |
 | `examples/vcenters.csv` | CSV template. |
 | `docs/RVTOOLS-LAYOUT.md` | Every sheet and column written, and how faithful each area is. |
-| `source/` | Full source with **every Rust dependency vendored** (`source/vendor`), so the binary can be rebuilt with no internet access. |
+| `source/` | Full source with **every Rust dependency vendored** (`source/vendor`, Linux x86_64 only, without the crates' own test suites), so the binary can be rebuilt with no internet access. |
 | `scripts/build-from-source.sh` | Rebuilds `bin/veat-collector` from `source/` (offline). |
 | `SHA256SUMS` | Checksums of the files above. |
 
 ## Install on Photon OS
 
 ```bash
-tar xzf veat-collector-1.0.0.tar.gz
-cd veat-collector-1.0.0
-sudo ./install.sh            # verifies checksums and glibc, installs to /opt/veat-collector
-veat-collector --version
+tar xzf veat-collector-1.1.0.tar.gz
+cd veat-collector-1.1.0
+sudo ./install.sh            # verifies checksums and glibc, installs, starts the web service
 ```
 
-The installer puts the binary in `/opt/veat-collector/releases/1.0.0` (with a `current`
-link and `/usr/local/bin/veat-collector`), creates `/etc/veat-collector/vcenters.csv`
-(mode 0600, never overwritten) and `/var/lib/veat-collector/exports`. Nothing is
-downloaded, so the same bundle works online and offline. `sudo ./uninstall.sh` removes
-the program; add `--purge` to also remove `/etc/veat-collector` and the exports.
+The installer:
+
+* puts the binary in `/opt/veat-collector/releases/1.1.0` (with a `current` link and
+  `/usr/local/bin/veat-collector`);
+* creates the service account `veat-collector` (group first, as Photon OS needs),
+  `/etc/veat-collector/web.toml` (port 8443) and `/var/lib/veat-collector/` (exports and
+  everything the web service keeps);
+* creates a self-signed certificate for the web page (no openssl needed) and the
+  administrator password: it asks for one, or generates one (printed at the end; you must
+  change it at the first sign-in);
+* installs and starts `veat-collector-web.service` and opens the port in iptables
+  (`/etc/systemd/scripts/ip4save` on Photon OS);
+* keeps `/etc/veat-collector/vcenters.csv` (mode 0600, root only) for command-line runs.
+
+Options: `--port N`, `--cert-name NAME` (extra name for the certificate), `--no-web`
+(command line only), `--no-firewall`, `-y` (no questions). Upgrading from 1.0.0: run the
+1.1.0 `install.sh`; existing exports are kept and made readable by the web service.
+`sudo ./uninstall.sh` removes the program and the web service; add `--purge` to also
+remove `/etc/veat-collector`, `/var/lib/veat-collector` and the service account. Nothing
+is downloaded, so the same bundle works online and offline.
 
 Without root you can run `bin/veat-collector` straight from the extracted folder.
+
+## Web service
+
+Open `https://<server>:8443` and sign in as `admin`.
+
+| Page | What it does |
+| --- | --- |
+| **Exports** | Every vCenter folder with its last status, VM and host counts. Download any file, a folder as ZIP, or **the latest export of every vCenter in one ZIP** (newest workbook and its CSV folder, the debug log and the collection summary of each vCenter, plus the run summary). Logs and JSON can be viewed in the page. |
+| **New collection** | Every `collect` option: vCenter list, vCenters at a time, certificate checks and CA bundles, timeout, proxy, output folder, workbook / CSV, time zone, tags, custom attributes, vFileInfo, write-privilege override, anonymization (stable key, private map), performance and vHealth thresholds. Shows the equivalent command line. *Test connections* runs `check`. |
+| **Runs** | Live progress per vCenter (phase, VMs read), the log, stop button, result and links to the files. One collection runs at a time; a stop logs every vCenter session out and keeps no partial files. |
+| **vCenter lists** | Upload the CSV (checked with the command-line rules; errors name the line), view it with passwords masked, test, delete. Lists are stored readable by the service only and can never be downloaded. |
+| **Certificates** | VMCA root certificates the collector trusts; the web certificate (upload your own or create a new self-signed one, used at once). |
+| **Anonymization** | The key that keeps pseudonyms stable across runs (created here, or uploaded from your command-line `--anon-key-file`), and the private maps of anonymized runs (kept outside Exports, never in a ZIP). |
+| **Compare & layout** | Upload an RVTools export and compare it with a collector export (`compare --values`); every sheet and column of the layout. |
+| **Settings** | Change the password; addresses, data folder, free space, sessions. |
+
+Security: HTTPS only (TLS 1.2/1.3, rustls); one administrator account (scrypt hash);
+server-side sessions in an HttpOnly, Secure, SameSite=Strict cookie that end after 30
+minutes idle or 12 hours; a CSRF token on every change; five wrong passwords from one
+address lock it for 10 minutes; a strict Content-Security-Policy; every path checked
+against the exports folder. Collections run as the unprivileged `veat-collector` account
+in a hardened systemd unit, by the same binary as on the command line.
+
+Forgot the password: `sudo veat-collector web-password` on the server. New self-signed
+certificate: `sudo veat-collector web-cert --force [--name extra.example.local]`.
+`/etc/veat-collector/web.toml` sets the port (`listen`), the data folder, an alternative
+certificate path and the session times; restart with `systemctl restart veat-collector-web`.
+
+| Folder under `/var/lib/veat-collector` | Content |
+| --- | --- |
+| `exports/` | Collected files (shared with command-line runs: write there with `-o /var/lib/veat-collector/exports` to see them in the browser). |
+| `inputs/` | Uploaded vCenter lists (mode 0600). |
+| `ca/` | Uploaded CA certificates. |
+| `keys/anon.key`, `maps/` | Anonymization key and maps (mode 0600). |
+| `runs/` | Run history and logs. |
+| `web/` | Password hash, web certificate. |
 
 ## The vCenter list (CSV)
 
@@ -110,24 +166,32 @@ veat-collector collect -i /etc/veat-collector/vcenters.csv -o /var/lib/veat-coll
 | `-p, --parallel N` | 50 | vCenters collected at the same time (1–50). More rows than that are queued. |
 | `--ca-bundle FILE` | – | Trust the vCenter VMCA root (download `https://<vcenter>/certs/download.zip`, use the `.0` / PEM file). Repeatable. |
 | `--bypass-ssl-check` | off | Skip certificate checks (like RVTools 4.8 `-BypassSSLCheck`). Certificates are verified by default, as in RVTools 4.8.1+. |
-| `--csv` | off | Also write RVTools "Export all to csv" files (`RVTools_tab<sheet>.csv`). |
+| `--csv` | off | Also write RVTools "Export all to csv" files (`RVTools_tab<sheet>.csv`) in `RVTools_export_all_<date>_csv/`, named after the workbook of the same run. |
+| `--no-xlsx` | off | Only the CSV files (with `--csv`). |
 | `--anonymize` | off | See *Anonymization*. |
 | `--exclude-tags`, `--exclude-custom-annotations` | off | Same as the RVTools switches. |
 | `--get-file-info` | off | Fill vFileInfo by browsing every datastore (RVTools `-GetFileInfo`; needs `Datastore.Browse`; slow). |
-| `--utc` | off | Timestamps in UTC instead of this machine's local time (RVTools writes local time). Photon OS usually runs in UTC: to match the time zone of the Windows machine RVTools would run on, start the collector with e.g. `TZ=Asia/Riyadh veat-collector collect …`. |
+| `--timezone ZONE` | local | Time zone of the timestamps and file names: `local`, `UTC` or an IANA name such as `Asia/Riyadh`. RVTools writes the local time of the Windows machine it runs on; Photon OS usually runs in UTC, so set the zone of your RVTools host to match. Zone data is built in. |
+| `--utc` | off | Same as `--timezone UTC`. |
 | `--timeout S` | 600 | Per-request timeout. |
 | `--use-env-proxy` | off | Honour `HTTPS_PROXY`/`NO_PROXY` (by default vCenters are reached directly). |
 | `--vm-batch`, `--vm-parallel` | 100, 4 | VMs per request and requests in flight per vCenter. |
 | `-q, --quiet` | off | Only warnings, errors and the summary on screen (the debug logs are always complete). |
 
-Exit code: `0` all vCenters collected, `2` at least one failed, `1` invalid input.
+Exit code: `0` all vCenters collected, `2` at least one failed, `1` invalid input, `130`
+stopped. Ctrl+C (or SIGTERM) stops cleanly: requests in flight finish, every vCenter
+session is logged out, and unfinished vCenters keep no partial files; a second Ctrl+C
+exits at once.
 
 ### Speed
 
 Everything is read with the vSphere PropertyCollector in bulk (container views, paged
 `RetrievePropertiesEx`), not object by object: a 1,250-VM simulated vCenter took 36 SOAP calls in total.
 VMs are fetched in batches with several requests in flight and streamed straight into
-the workbook in name order, so memory stays flat however large the vCenter is.
+the workbook in name order, so memory stays flat however large the vCenter is. Each vCenter
+being collected needs about 40 open files (70 with `--csv`): the collector raises its
+open-file limit to the system maximum and, if that is still too low for `--parallel`,
+collects fewer vCenters at a time and says so.
 Measured against the vSphere API simulator (vcsim): 1,250 VMs collected and written in
 1.4 s using 100 MB of memory; 50 vCenters (2,400 VMs, 1,000 hosts in total) collected at
 the same time in 8.3 s with a 455 MB peak, simulators running on the same machine. Real
@@ -210,7 +274,7 @@ The prebuilt binary is all you need. To rebuild it (for example after a change):
 ./scripts/build-from-source.sh          # offline: uses source/vendor, writes bin/veat-collector
 ```
 
-This needs a Rust toolchain ≥ 1.85 and a C compiler on the build machine (the `ring`
+This needs a Rust toolchain ≥ 1.88 and a C compiler on the build machine (the `ring`
 crypto crate compiles a little C and assembly; on Photon OS:
 `tdnf install -y gcc binutils glibc-devel linux-api-headers`, Rust from `rustup`). All
 crates come from `source/vendor`, so the build itself needs no internet access (tested
@@ -222,9 +286,9 @@ Rust 1.97 and zig as linker (`--glibc217`) so that it runs on glibc 2.17 and new
 | File | Content |
 | --- | --- |
 | `RVTools_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (27 sheets). |
-| `csv/RVTools_tab<sheet>.csv` | With `--csv`: one CSV per sheet, RVTools naming. |
+| `RVTools_export_all_YYYY-MM-DD_HH.MM.SS_csv/RVTools_tab<sheet>.csv` | With `--csv`: one CSV per sheet, RVTools naming (1.0.0 wrote them to `csv/`). |
 | `veat-collector-debug.log` | Debug log (appended on every run). |
 | `collection-summary.json` | Status, counts, timings, warnings, account, privilege verdict. |
 
-Workbooks are written to `*.xlsx.partial` and renamed when complete, so a file named
-`.xlsx` is always whole.
+Workbooks and CSV folders are written as `*.partial` and renamed when complete, so a file
+named `.xlsx` (or a folder named `_csv`) is always whole.

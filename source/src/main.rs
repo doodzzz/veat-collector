@@ -4,6 +4,8 @@ mod anon;
 mod cell;
 mod collect;
 mod compare;
+mod defaults;
+mod events;
 mod fileinfo;
 mod health;
 mod hostrows;
@@ -17,6 +19,7 @@ mod tags;
 mod util;
 mod vim;
 mod vmrows;
+mod web;
 mod writer;
 mod xml;
 
@@ -55,6 +58,12 @@ enum Cmd {
     Layout,
     /// Print a new random anonymization key (keep it private)
     Keygen,
+    /// Run the HTTPS web service (browse and download exports, run collections from the browser)
+    Serve(web::ServeArgs),
+    /// Set the web administrator password
+    WebPassword(web::PasswordArgs),
+    /// Create or show the web service TLS certificate
+    WebCert(web::CertArgs),
 }
 
 #[derive(Args, Clone)]
@@ -66,7 +75,7 @@ struct TlsArgs {
     #[arg(long = "ca-bundle", value_name = "PEM")]
     ca_bundle: Vec<PathBuf>,
     /// Per-request timeout in seconds
-    #[arg(long, default_value_t = 600)]
+    #[arg(long, default_value_t = defaults::TIMEOUT)]
     timeout: u64,
     /// Use the HTTPS_PROXY / NO_PROXY environment variables (default: connect to vCenter directly)
     #[arg(long)]
@@ -81,8 +90,11 @@ struct CheckArgs {
     #[command(flatten)]
     tls: TlsArgs,
     /// vCenters checked at the same time
-    #[arg(short, long, default_value_t = 50)]
+    #[arg(short, long, default_value_t = defaults::PARALLEL)]
     parallel: usize,
+    /// Print progress as JSON lines (used by the web service)
+    #[arg(long, hide = true)]
+    events: bool,
 }
 
 #[derive(Args)]
@@ -94,7 +106,7 @@ struct CollectArgs {
     #[arg(short, long)]
     output: PathBuf,
     /// vCenters collected at the same time (1-50)
-    #[arg(short, long, default_value_t = 50)]
+    #[arg(short, long, default_value_t = defaults::PARALLEL)]
     parallel: usize,
     #[command(flatten)]
     tls: TlsArgs,
@@ -126,34 +138,63 @@ struct CollectArgs {
     #[arg(long)]
     allow_write_privileges: bool,
     /// Write timestamps in UTC instead of this machine's local time (RVTools uses local time)
-    #[arg(long)]
+    #[arg(long, conflicts_with = "timezone")]
     utc: bool,
+    /// Time zone for timestamps and file names: local (default), UTC or an IANA name such as Asia/Riyadh
+    #[arg(long, value_name = "ZONE")]
+    timezone: Option<String>,
     /// VMs per PropertyCollector request
-    #[arg(long, default_value_t = 100)]
+    #[arg(long, default_value_t = defaults::VM_BATCH)]
     vm_batch: usize,
     /// VM requests in flight per vCenter
-    #[arg(long, default_value_t = 4)]
+    #[arg(long, default_value_t = defaults::VM_PARALLEL)]
     vm_parallel: usize,
     /// Health threshold: guest disk free %
-    #[arg(long, default_value_t = 10)]
+    #[arg(long, default_value_t = defaults::HEALTH_DISK_FREE)]
     health_disk_free: i64,
     /// Health threshold: datastore free %
-    #[arg(long, default_value_t = 10)]
+    #[arg(long, default_value_t = defaults::HEALTH_DATASTORE_FREE)]
     health_datastore_free: i64,
     /// Health threshold: running vCPUs per core
-    #[arg(long, default_value_t = 8.0)]
+    #[arg(long, default_value_t = defaults::HEALTH_VCPU_PER_CORE)]
     health_vcpu_per_core: f64,
     /// Health threshold: VMs per datastore
-    #[arg(long, default_value_t = 64)]
+    #[arg(long, default_value_t = defaults::HEALTH_VMS_PER_DATASTORE)]
     health_vms_per_datastore: i64,
     /// Only print warnings, errors and the final summary
     #[arg(short, long)]
     quiet: bool,
+    /// Print progress as JSON lines instead of text (used by the web service)
+    #[arg(long, hide = true)]
+    events: bool,
+}
+
+/// Raises the soft open-file limit to the hard limit: every vCenter needs about 30 files at
+/// once (27 worksheet temp files, the log, sockets), 57 with CSV files, and shells often start
+/// with a soft limit of 1024.
+fn raise_nofile() -> u64 {
+    #[cfg(unix)]
+    unsafe {
+        let mut r: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) == 0 {
+            let want = r.rlim_max.min(1_048_576);
+            if r.rlim_cur < want {
+                let n = libc::rlimit { rlim_cur: want, rlim_max: r.rlim_max };
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &n) == 0 {
+                    return want as u64;
+                }
+            }
+            return r.rlim_cur as u64;
+        }
+    }
+    65_536
 }
 
 fn tls_opts(a: &TlsArgs) -> vim::TlsOptions {
     vim::TlsOptions { bypass: a.bypass_ssl_check, ca_bundle: a.ca_bundle.clone(), env_proxy: a.use_env_proxy }
 }
+
+static NOFILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(65_536);
 
 fn main() {
     // Behave like a normal CLI when piped into `head` and friends.
@@ -162,6 +203,8 @@ fn main() {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     let cli = Cli::parse();
+    let nofile = raise_nofile();
+    NOFILE.store(nofile, std::sync::atomic::Ordering::Relaxed);
     let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(4, 32);
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(workers).enable_all().build().expect("tokio runtime");
     let code = match rt.block_on(real_main(cli)) {
@@ -208,6 +251,9 @@ async fn real_main(cli: Cli) -> Result<i32> {
         }
         Cmd::Compare { rvtools, collector, values } => compare::run(&rvtools, &collector, values),
         Cmd::Check(a) => check(a).await,
+        Cmd::Serve(a) => web::serve(a).await,
+        Cmd::WebPassword(a) => web::web_password(a),
+        Cmd::WebCert(a) => web::web_cert(a),
         Cmd::Collect(a) => collect_all(a).await,
     }
 }
@@ -228,7 +274,15 @@ fn print_summary(rows: &[collect::Outcome]) {
     }
 }
 
+/// Prints a line unless JSON events are on (the web service reads stdout).
+macro_rules! say {
+    ($($t:tt)*) => { if !events::on() { println!($($t)*); } };
+}
+
 async fn collect_all(a: CollectArgs) -> Result<i32> {
+    if a.events {
+        events::enable();
+    }
     let (targets, warnings) = input::load(&a.input)?;
     for w in &warnings {
         eprintln!("warning: {w}");
@@ -236,8 +290,34 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
     if a.parallel == 0 || a.parallel > 50 {
         bail!("--parallel must be between 1 and 50");
     }
-    util::set_utc(a.utc);
+    // Stay within the open-file limit instead of failing half-way.
+    let per_vc: u64 = 40 + if a.csv { 27 } else { 0 } + if a.get_file_info { 8 } else { 0 };
+    let limit = NOFILE.load(std::sync::atomic::Ordering::Relaxed);
+    let fit = (limit.saturating_sub(64) / per_vc).max(1) as usize;
+    let parallel = if a.parallel.min(targets.len()) > fit {
+        eprintln!(
+            "warning: the open-file limit ({limit}) allows only {fit} vCenters at a time with these options; collecting {fit} at a time (raise it with `ulimit -n 65536` for {} at a time)",
+            a.parallel.min(targets.len())
+        );
+        fit
+    } else {
+        a.parallel
+    };
+    let zone = if a.utc { util::Zone::Utc } else { util::parse_zone(a.timezone.as_deref().unwrap_or("local"))? };
+    util::set_zone(zone);
+    events::install_signal_handlers();
     std::fs::create_dir_all(&a.output).with_context(|| format!("cannot create {}", a.output.display()))?;
+    // A shared export folder (setgid, e.g. /var/lib/veat-collector/exports): keep new files
+    // group-writable so the web service account can add later runs to the same vCenter folders.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(&a.output).map(|m| m.permissions().mode() & 0o2000 != 0).unwrap_or(false) {
+            unsafe {
+                libc::umask(0o002);
+            }
+        }
+    }
     let anon = if a.anonymize {
         let secret = match &a.anon_key_file {
             Some(p) => {
@@ -274,38 +354,60 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         },
         vm_batch: a.vm_batch.clamp(1, 1000),
         vm_parallel: a.vm_parallel.clamp(1, 16),
-        quiet: a.quiet,
+        quiet: a.quiet || a.events,
     });
     let started = Instant::now();
-    println!(
+    events::emit(serde_json::json!({
+        "ev": "start",
+        "version": env!("CARGO_PKG_VERSION"),
+        "vcenters": targets.iter().map(|t| t.sdk_server()).collect::<Vec<_>>(),
+        "parallel": parallel.min(targets.len()),
+        "output": a.output.display().to_string(),
+        "anonymized": anon.is_some(),
+        "timezone": util::zone_label(),
+    }));
+    say!(
         "VEAT Collector {}: {} vCenter(s), up to {} at a time -> {}{}",
         env!("CARGO_PKG_VERSION"),
         targets.len(),
-        a.parallel.min(targets.len()),
+        parallel.min(targets.len()),
         a.output.display(),
         if anon.is_some() { " (anonymized)" } else { "" }
     );
     if a.tls.bypass_ssl_check {
         eprintln!("warning: TLS certificate verification is disabled (--bypass-ssl-check)");
     }
-    let sem = Arc::new(tokio::sync::Semaphore::new(a.parallel));
+    let sem = Arc::new(tokio::sync::Semaphore::new(parallel));
     let mut handles = Vec::new();
     for t in targets {
         let sem = sem.clone();
         let opts = opts.clone();
-        handles.push(tokio::spawn(async move {
-            let _permit = sem.acquire_owned().await.expect("semaphore");
-            collect::run(t, opts).await
-        }));
+        let names = (t.server(), t.sdk_server(), t.ip.map(|i| i.to_string()).unwrap_or_default());
+        handles.push((
+            names,
+            tokio::spawn(async move {
+                let _permit = sem.acquire_owned().await.expect("semaphore");
+                collect::run(t, opts).await
+            }),
+        ));
     }
     let mut results = Vec::new();
-    for h in handles {
+    for ((server, key, ip), h) in handles {
         match h.await {
             Ok(r) => results.push(r),
-            Err(e) => results.push(collect::Outcome { status: "failed".into(), message: format!("internal error: {e}"), ..Default::default() }),
+            Err(e) => {
+                // A panic inside one vCenter's collection must not hide which vCenter failed.
+                let why = match e.try_into_panic() {
+                    Ok(p) => p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "unknown".into()),
+                    Err(e) => e.to_string(),
+                };
+                let o = collect::Outcome { vcenter: server, ip, status: "failed".into(), message: format!("internal error: {why}"), ..Default::default() };
+                events::emit(serde_json::json!({"ev": "done", "vc": key, "outcome": o}));
+                results.push(o);
+            }
         }
     }
-    let stamp = chrono::Local::now().format("%Y-%m-%d_%H.%M.%S");
+    let stamp = util::now_fixed().format("%Y-%m-%d_%H.%M.%S");
     let sum_csv = a.output.join(format!("veat-collector-summary_{stamp}.csv"));
     {
         let mut w = csv::Writer::from_path(&sum_csv)?;
@@ -343,21 +445,38 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600));
         }
-        println!("anonymization map written to {} (private: do not share it with the exports)", p.display());
+        say!("anonymization map written to {} (private: do not share it with the exports)", p.display());
     }
-    print_summary(&results);
     let failed = results.iter().filter(|r| r.status == "failed").count();
-    println!(
-        "\n{} of {} vCenter(s) collected in {:.1}s; summary: {}",
-        results.len() - failed,
-        results.len(),
-        started.elapsed().as_secs_f64(),
-        sum_csv.display()
-    );
-    Ok(if failed == 0 { 0 } else { 2 })
+    let cancelled = results.iter().filter(|r| r.status == "cancelled").count();
+    let ok = results.len() - failed - cancelled;
+    events::emit(serde_json::json!({
+        "ev": "finish",
+        "ok": ok,
+        "failed": failed,
+        "cancelled": cancelled,
+        "seconds": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+        "summary": sum_csv.display().to_string(),
+        "anon_map": a.anon_map.as_ref().filter(|_| anon.is_some()).map(|p| p.display().to_string()),
+    }));
+    if !events::on() {
+        print_summary(&results);
+        println!(
+            "\n{} of {} vCenter(s) collected in {:.1}s{}; summary: {}",
+            ok,
+            results.len(),
+            started.elapsed().as_secs_f64(),
+            if cancelled > 0 { format!(" ({cancelled} cancelled)") } else { String::new() },
+            sum_csv.display()
+        );
+    }
+    Ok(if cancelled > 0 { 130 } else if failed == 0 { 0 } else { 2 })
 }
 
 async fn check(a: CheckArgs) -> Result<i32> {
+    if a.events {
+        events::enable();
+    }
     let (targets, warnings) = input::load(&a.input)?;
     for w in &warnings {
         eprintln!("warning: {w}");
@@ -392,7 +511,7 @@ async fn check(a: CheckArgs) -> Result<i32> {
                 Ok(format!("{} | {} | {}", sc.about.full_name, user, verdict))
             }
             .await;
-            (t.server(), res.map_err(|e| {
+            (t.sdk_server(), res.map_err(|e| {
                 for c in e.chain() {
                     if let Some(f) = c.downcast_ref::<vim::Fault>() {
                         return vim::explain_fault(f);
@@ -408,11 +527,12 @@ async fn check(a: CheckArgs) -> Result<i32> {
     let mut bad = 0;
     for h in handles {
         let (name, r) = h.await?;
+        events::emit(serde_json::json!({"ev": "check", "vc": name, "ok": r.is_ok(), "message": match &r { Ok(s) | Err(s) => s }}));
         match r {
-            Ok(s) => println!("OK    {name}: {s}"),
+            Ok(s) => say!("OK    {name}: {s}"),
             Err(e) => {
                 bad += 1;
-                println!("FAIL  {name}: {e}");
+                say!("FAIL  {name}: {e}");
             }
         }
     }

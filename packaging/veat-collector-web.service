@@ -1,0 +1,33 @@
+[Unit]
+Description=VEAT Collector web service (browse and download exports, run collections)
+Documentation=file:///opt/veat-collector/current/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=veat-collector
+Group=veat-collector
+ExecStart=/opt/veat-collector/current/bin/veat-collector serve --config /etc/veat-collector/web.toml
+Restart=on-failure
+RestartSec=5
+# The service stops running collections itself (vCenter sessions are logged out); only then is
+# everything left killed.
+KillMode=mixed
+TimeoutStopSec=90
+LimitNOFILE=65536
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+ReadWritePaths=/var/lib/veat-collector
+@CAPS@
+
+[Install]
+WantedBy=multi-user.target

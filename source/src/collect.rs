@@ -2,6 +2,7 @@
 
 use crate::anon::Anon;
 use crate::cell::Cell;
+use crate::events::{self, or_cancel};
 use crate::fileinfo;
 use crate::health::{Health, Thresholds};
 use crate::hostrows::{self, Rows};
@@ -78,6 +79,13 @@ fn describe(e: &anyhow::Error, host: &str, port: u16) -> String {
 }
 
 pub async fn run(t: Target, o: Arc<Opts>) -> Outcome {
+    let key = t.sdk_server();
+    let out = run_inner(t, o).await;
+    events::emit(serde_json::json!({"ev": "done", "vc": key, "outcome": out}));
+    out
+}
+
+async fn run_inner(t: Target, o: Arc<Opts>) -> Outcome {
     let started = Instant::now();
     let dir = o.out.join(t.dir_name());
     let mut out = Outcome {
@@ -86,6 +94,12 @@ pub async fn run(t: Target, o: Arc<Opts>) -> Outcome {
         anonymized: o.anon.is_some(),
         ..Default::default()
     };
+    if events::cancelled() {
+        out.status = "cancelled".into();
+        out.message = "cancelled before this vCenter started".into();
+        return out;
+    }
+    events::phase(&t.sdk_server(), "starting");
     if let Err(e) = std::fs::create_dir_all(&dir) {
         out.status = "failed".into();
         out.message = format!("cannot create output directory {}: {e}", dir.display());
@@ -93,7 +107,7 @@ pub async fn run(t: Target, o: Arc<Opts>) -> Outcome {
     }
     let log_path = dir.join("veat-collector-debug.log");
     out.debug_log = log_path.display().to_string();
-    let log = match Log::open(&log_path, &t.server(), o.quiet) {
+    let log = match Log::open(&log_path, &t.sdk_server(), o.quiet) {
         Ok(l) => Arc::new(l),
         Err(e) => {
             out.status = "failed".into();
@@ -138,6 +152,11 @@ pub async fn run(t: Target, o: Arc<Opts>) -> Outcome {
                 out.export.clone().or(out.csv_dir.clone()).unwrap_or_default()
             ));
         }
+        Err(e) if events::is_cancel(&e) => {
+            out.status = "cancelled".into();
+            out.message = "cancelled by the operator; partial files were removed".into();
+            log.warn("CANCELLED: stopped by the operator; nothing was written for this run");
+        }
         Err(e) => {
             out.status = "failed".into();
             out.message = describe(&e, &t.host(), t.port);
@@ -158,9 +177,11 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
     let http = vim::build_http(&host, t.port, t.ip, &o.tls, o.timeout)?;
     let vim = Vim::new(http.clone(), &host, t.port, log.clone());
 
+    let vc = t.sdk_server();
     // 1. Service content (no login needed) — proves the endpoint is a vSphere SDK.
+    events::phase(&vc, "connecting");
     let tp = Instant::now();
-    let sc = vim.retrieve_service_content().await.context("cannot reach the vSphere SDK")?;
+    let sc = or_cancel(async { vim.retrieve_service_content().await.context("cannot reach the vSphere SDK") }).await?;
     let a = &sc.about;
     out.vcenter_version = a.full_name.clone();
     log.info(format!("connected: {} (API {}, instance {})", a.full_name, a.api_version, a.instance_uuid));
@@ -174,14 +195,16 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
     let root = sc.root_folder.clone().ok_or_else(|| anyhow!("vCenter returned no root folder"))?;
 
     // 2. Login.
+    events::phase(&vc, "login");
     let session = vim.login(&t.username, &t.password).await.context("login failed")?;
     let user = session.string("userName").unwrap_or_else(|| t.username.clone());
     out.user = user.clone();
     log.info(format!("logged in as {user}"));
     let session_key = session.string("key").unwrap_or_default();
 
-    let result = async {
+    let result = or_cancel(async {
         // 3. Read-only privilege check.
+        events::phase(&vc, "privileges");
         match privileges::check(&vim, &root, &user, &session_key).await {
             Ok(pc) => {
                 log.debug(format!("privileges at the root folder ({}): {}", pc.method, pc.privileges.join(", ")));
@@ -221,6 +244,7 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
         }
 
         // 4. Inventory + tags in parallel.
+        events::phase(&vc, "inventory");
         let ti = Instant::now();
         let server = t.sdk_server();
         let tags_fut = async {
@@ -277,15 +301,17 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
         d.dvs_tags = inv.tag_categories(&["VmwareDistributedVirtualSwitch", "DistributedVirtualSwitch"]);
         d.dvpg_tags = inv.tag_categories(&["DistributedVirtualPortgroup"]);
 
-        // 6. Workbook.
-        let stamp = chrono::Local::now();
-        let fname = format!("RVTools_export_all_{}.xlsx", stamp.format("%Y-%m-%d_%H.%M.%S"));
-        let xlsx_path = dir.join(&fname);
-        let csv_dir = if o.csv { Some(dir.join("csv")) } else { None };
-        let mut book = Book::create(&xlsx_path, csv_dir.as_deref(), dir, &d, o.xlsx)?;
+        // 6. Workbook (and the CSV folder of the same run, named after the same timestamp).
+        let stamp = util::now_fixed().format("%Y-%m-%d_%H.%M.%S").to_string();
+        let xlsx_path = dir.join(format!("RVTools_export_all_{stamp}.xlsx"));
+        let csv_dir = if o.csv { Some(dir.join(format!("RVTools_export_all_{stamp}_csv"))) } else { None };
+        // rust_xlsxwriter panics when it cannot create its temporary files: turn that into an error
+        let mut book = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Book::create(&xlsx_path, csv_dir.as_deref(), dir, &d, o.xlsx)))
+            .map_err(|_| anyhow!("cannot create the workbook's temporary files in {} (disk full or too many open files?)", dir.display()))??;
         let mut health = Health::default();
 
         // 7. Hosts (and their adapters, switches, VMkernel ports, paths).
+        events::phase(&vc, "hosts");
         let th = Instant::now();
         let mut host_health = Health::default();
         let hosts = hostrows::collect_hosts(&vim, &view, &inv, o.anon.as_deref(), &d, &o.thresholds, &mut host_health)
@@ -295,14 +321,16 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
         log.info(format!("hosts: {} read ({} ms)", hosts.count, th.elapsed().as_millis()));
 
         // 8. VMs, streamed in name order.
+        events::progress(&vc, "vms", 0, inv.vms.len());
         let tv = Instant::now();
         let mut vm_files: HashSet<String> = HashSet::new();
-        let written = stream_vms(&vim, &inv, &d, &hosts.pg_switch, o, &mut book, &mut health, &mut vm_files, &log, out).await?;
+        let written = stream_vms(&vim, &vc, &inv, &d, &hosts.pg_switch, o, &mut book, &mut health, &mut vm_files, &log, out).await?;
         log.info(format!("VMs: {written} written ({} ms)", tv.elapsed().as_millis()));
         // vHealth lists VM findings first, then hosts, clusters and datastores.
         health.rows.extend(host_health.rows);
 
         // 9. The other tabs.
+        events::phase(&vc, "tabs");
         put(&mut book, Sheet::VSource, vec![(String::new(), invrows::vsource(&inv, &sc.about))])?;
         put(&mut book, Sheet::VRp, invrows::vrp(&inv, &d))?;
         put(&mut book, Sheet::VCluster, invrows::vcluster(&inv, &d, &mut health))?;
@@ -318,6 +346,7 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
         put(&mut book, Sheet::VMultiPath, hosts.multipath)?;
         put(&mut book, Sheet::VLicense, invrows::vlicense(&inv))?;
         if o.file_info {
+            events::phase(&vc, "fileinfo");
             let tf = Instant::now();
             let names: HashMap<String, String> = match &o.anon {
                 Some(_) => inv.vms.iter().map(|v| (v.real_name.clone(), v.name.clone())).collect(),
@@ -347,6 +376,7 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
             log.warn(&w);
             out.warnings.push(w);
         }
+        events::phase(&vc, "writing");
         let tw = Instant::now();
         let saved = tokio::task::block_in_place(|| book.finish())?;
         if let Some(p) = saved {
@@ -356,11 +386,20 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
         if let Some(c) = csv_dir {
             out.csv_dir = Some(c.display().to_string());
         }
-        vim.destroy_view(&view).await;
-        Ok(())
-    }
+        Ok(view)
+    })
     .await;
-    vim.logout().await;
+    // Once the files are written the run counts as complete, even if a stop request arrives now.
+    if let Ok(view) = &result {
+        vim.destroy_view(view).await;
+    }
+    let result = result.map(|_| ());
+    if events::cancelled() {
+        // Do not hang on a slow vCenter while stopping.
+        let _ = tokio::time::timeout(Duration::from_secs(15), vim.logout()).await;
+    } else {
+        vim.logout().await;
+    }
     out.soap_calls = vim.calls.load(std::sync::atomic::Ordering::Relaxed);
     out.megabytes_received = (vim.bytes.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1_048_576.0 * 10.0).round() / 10.0;
     log.debug(format!("SOAP calls: {}, received {:.1} MiB", out.soap_calls, out.megabytes_received));
@@ -397,6 +436,7 @@ async fn host_licenses(vim: &Vim, inv: &mut Inv) {
 #[allow(clippy::too_many_arguments)]
 async fn stream_vms(
     vim: &Vim,
+    vc: &str,
     inv: &Inv,
     d: &Dynamic,
     pg_switch: &HashMap<(String, String), String>,
@@ -468,6 +508,7 @@ async fn stream_vms(
             vmrows::write_vm(&ctx, &x, vmref, book, health)?;
             written += 1;
         }
+        events::progress(vc, "vms", written, inv.vms.len());
         if last_report.elapsed() > Duration::from_secs(15) {
             log.info(format!("VMs: {written}/{} written", inv.vms.len()));
             last_report = Instant::now();

@@ -22,6 +22,9 @@ pub struct Book {
     fmt_date: Format,
     xlsx_path: PathBuf,
     tmp_path: PathBuf,
+    /// CSV files are written into `<csv_dir>.partial` and renamed when complete.
+    csv_dir: Option<(PathBuf, PathBuf)>,
+    finished: bool,
 }
 
 impl Book {
@@ -57,14 +60,20 @@ impl Book {
             wb = Some(w);
         }
         let mut csv = Vec::new();
+        let mut csv_dirs = None;
         if let Some(dir) = csv_dir {
-            std::fs::create_dir_all(dir)?;
+            let mut tmp = dir.as_os_str().to_owned();
+            tmp.push(".partial");
+            let tmp = PathBuf::from(tmp);
+            let _ = std::fs::remove_dir_all(&tmp);
+            std::fs::create_dir_all(&tmp).with_context(|| format!("cannot create {}", tmp.display()))?;
             for (i, s) in ALL.iter().enumerate() {
-                let f = File::create(dir.join(schema::csv_name(*s)))?;
+                let f = File::create(tmp.join(schema::csv_name(*s)))?;
                 let mut w = csv::WriterBuilder::new().quote_style(csv::QuoteStyle::Necessary).from_writer(BufWriter::new(f));
                 w.write_record(&headers[i])?;
                 csv.push(w);
             }
+            csv_dirs = Some((tmp, dir.to_path_buf()));
         }
         let widths = headers.iter().map(|hs| hs.iter().map(|h| h.chars().count()).collect()).collect();
         let tmp_path = xlsx_path.with_extension("xlsx.partial");
@@ -78,6 +87,8 @@ impl Book {
             date_cols,
             fmt_header,
             fmt_date,
+            csv_dir: csv_dirs,
+            finished: false,
             xlsx_path: xlsx_path.to_path_buf(),
             tmp_path,
         })
@@ -151,6 +162,12 @@ impl Book {
         for w in self.csv.iter_mut() {
             w.flush()?;
         }
+        self.csv.clear();
+        if let Some((tmp, dir)) = &self.csv_dir {
+            let _ = std::fs::remove_dir_all(dir);
+            std::fs::rename(tmp, dir).with_context(|| format!("cannot rename {} to {}", tmp.display(), dir.display()))?;
+        }
+        self.finished = true;
         let Some(mut wb) = self.wb.take() else { return Ok(None) };
         for (si, _) in ALL.iter().enumerate() {
             let ws = wb.worksheet_from_index(si)?;
@@ -169,5 +186,18 @@ impl Book {
         wb.save(&self.tmp_path).with_context(|| format!("cannot write {}", self.tmp_path.display()))?;
         std::fs::rename(&self.tmp_path, &self.xlsx_path)?;
         Ok(Some(self.xlsx_path.clone()))
+    }
+}
+
+impl Drop for Book {
+    /// A collection that failed or was cancelled leaves no half-written files behind.
+    fn drop(&mut self) {
+        if !self.finished
+            && let Some((tmp, _)) = &self.csv_dir
+        {
+            self.csv.clear();
+            let _ = std::fs::remove_dir_all(tmp);
+        }
+        let _ = std::fs::remove_file(&self.tmp_path);
     }
 }

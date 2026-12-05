@@ -1,0 +1,13 @@
+# VEAT Collector web service. Restart after a change: systemctl restart veat-collector-web
+#
+# Address and port the web page listens on ("0.0.0.0:<port>" = every IPv4 address).
+listen = "0.0.0.0:@PORT@"
+# Exports, uploaded vCenter lists, CA certificates, keys, run history.
+data_dir = "/var/lib/veat-collector"
+# Web certificate (PEM). Created self-signed on first start; replace it from the web page
+# (Certificates) or point these at your own files.
+# tls_cert = "/var/lib/veat-collector/web/tls/web.crt"
+# tls_key  = "/var/lib/veat-collector/web/tls/web.key"
+# A sign-in ends after this many idle minutes, or this many hours in total.
+session_idle_minutes = 30
+session_max_hours = 12

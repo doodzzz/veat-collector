@@ -1,0 +1,348 @@
+//! Browsing and downloading the collected files: safe path resolution under the exports folder,
+//! directory listings, single-file downloads and streamed ZIP archives.
+
+use anyhow::{bail, Context, Result};
+use serde::Serialize;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
+
+/// Resolves a client-supplied relative path inside `root`; refuses anything that could escape it.
+pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf> {
+    let rel = rel.trim_matches('/');
+    if rel.contains('\0') || rel.contains('\\') {
+        bail!("invalid path");
+    }
+    let mut p = root.to_path_buf();
+    for c in Path::new(rel).components() {
+        match c {
+            Component::Normal(s) => {
+                if s.to_str().map(|x| x.starts_with('.')).unwrap_or(true) {
+                    bail!("invalid path");
+                }
+                p.push(s);
+            }
+            Component::CurDir => {}
+            _ => bail!("invalid path"),
+        }
+    }
+    let canon_root = root.canonicalize().with_context(|| format!("{} is missing", root.display()))?;
+    let canon = p.canonicalize().context("not found")?;
+    if !canon.starts_with(&canon_root) {
+        bail!("invalid path");
+    }
+    Ok(canon)
+}
+
+pub fn rel_of(root: &Path, p: &Path) -> String {
+    let r = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    p.strip_prefix(&r).map(|x| x.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+#[derive(Serialize)]
+pub struct Entry {
+    pub name: String,
+    pub path: String,
+    pub dir: bool,
+    pub size: u64,
+    pub modified: i64,
+    pub kind: &'static str,
+    /// For a vCenter folder: latest export stamp, last status, VM/host counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vcenter: Option<VcSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub items: Option<usize>,
+}
+
+#[derive(Serialize, Default)]
+pub struct VcSummary {
+    pub latest: Option<String>,
+    pub exports: usize,
+    pub status: String,
+    pub vms: u64,
+    pub hosts: u64,
+    pub message: String,
+    pub anonymized: bool,
+}
+
+fn mtime(m: &std::fs::Metadata) -> i64 {
+    m.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn kind(name: &str, dir: bool) -> &'static str {
+    if dir {
+        return if name.ends_with("_csv") || name == "csv" { "csvdir" } else { "dir" };
+    }
+    match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "xlsx" => "xlsx",
+        "csv" => "csv",
+        "log" => "log",
+        "json" => "json",
+        _ => "file",
+    }
+}
+
+/// Export stamp in a name: RVTools_export_all_YYYY-MM-DD_HH.MM.SS(.xlsx|_csv)
+pub fn stamp_of(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("RVTools_export_all_")?;
+    if rest.len() < 19 {
+        return None;
+    }
+    let (st, tail) = rest.split_at(19);
+    let ok = st.as_bytes().iter().enumerate().all(|(i, b)| match i {
+        4 | 7 => *b == b'-',
+        10 => *b == b'_',
+        13 | 16 => *b == b'.',
+        _ => b.is_ascii_digit(),
+    });
+    if ok && (tail == ".xlsx" || tail == "_csv") { Some(st) } else { None }
+}
+
+pub fn is_vcenter_dir(p: &Path) -> bool {
+    if p.join("collection-summary.json").is_file() {
+        return true;
+    }
+    std::fs::read_dir(p)
+        .map(|rd| rd.flatten().any(|e| stamp_of(&e.file_name().to_string_lossy()).is_some()))
+        .unwrap_or(false)
+}
+
+fn vc_summary(p: &Path) -> VcSummary {
+    let mut s = VcSummary::default();
+    let mut stamps: Vec<String> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(p) {
+        for e in rd.flatten() {
+            if let Some(st) = stamp_of(&e.file_name().to_string_lossy()) {
+                stamps.push(st.to_string());
+            }
+        }
+    }
+    stamps.sort();
+    stamps.dedup();
+    s.exports = stamps.len();
+    s.latest = stamps.last().cloned();
+    if let Ok(b) = std::fs::read(p.join("collection-summary.json"))
+        && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&b)
+    {
+        s.status = v["status"].as_str().unwrap_or("").to_string();
+        s.vms = v["vms"].as_u64().unwrap_or(0);
+        s.hosts = v["hosts"].as_u64().unwrap_or(0);
+        s.message = v["message"].as_str().unwrap_or("").to_string();
+        s.anonymized = v["anonymized"].as_bool().unwrap_or(false);
+    }
+    s
+}
+
+pub fn list(root: &Path, dir: &Path) -> Result<Vec<Entry>> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name.ends_with(".partial") {
+            continue;
+        }
+        let Ok(m) = std::fs::metadata(e.path()) else { continue };
+        let dir = m.is_dir();
+        let path = e.path();
+        out.push(Entry {
+            kind: kind(&name, dir),
+            path: rel_of(root, &path),
+            size: if dir { 0 } else { m.len() },
+            modified: mtime(&m),
+            vcenter: if dir && is_vcenter_dir(&path) { Some(vc_summary(&path)) } else { None },
+            items: if dir { std::fs::read_dir(&path).map(|r| r.count()).ok() } else { None },
+            dir,
+            name,
+        });
+    }
+    // folders first, then newest exports first
+    out.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| if a.dir { a.name.to_lowercase().cmp(&b.name.to_lowercase()) } else { b.name.cmp(&a.name) }));
+    Ok(out)
+}
+
+/// Every vCenter folder under `base` (depth-limited), relative paths kept.
+pub fn vcenter_dirs(base: &Path) -> Vec<PathBuf> {
+    fn walk(p: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if is_vcenter_dir(p) {
+            out.push(p.to_path_buf());
+            return;
+        }
+        if depth == 0 {
+            return;
+        }
+        if let Ok(rd) = std::fs::read_dir(p) {
+            let mut v: Vec<_> = rd.flatten().filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.')).collect();
+            v.sort_by_key(|e| e.file_name());
+            for e in v {
+                walk(&e.path(), depth - 1, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(base, 4, &mut out);
+    out
+}
+
+/// Files of the newest export in a vCenter folder: workbook and CSV folder of the newest
+/// timestamp, plus the debug log and the last collection summary.
+pub fn latest_files(vc: &Path) -> Vec<PathBuf> {
+    let mut stamps = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(vc) {
+        for e in rd.flatten() {
+            if let Some(st) = stamp_of(&e.file_name().to_string_lossy()) {
+                stamps.push(st.to_string());
+            }
+        }
+    }
+    stamps.sort();
+    let mut files = Vec::new();
+    if let Some(st) = stamps.last() {
+        let x = vc.join(format!("RVTools_export_all_{st}.xlsx"));
+        if x.is_file() {
+            files.push(x);
+        }
+        let c = vc.join(format!("RVTools_export_all_{st}_csv"));
+        if c.is_dir() {
+            files.push(c);
+        } else if !stamps.iter().any(|s| vc.join(format!("RVTools_export_all_{s}_csv")).is_dir()) && vc.join("csv").is_dir() {
+            // exports made by 1.0.0 kept their CSV files in csv/
+            files.push(vc.join("csv"));
+        }
+    }
+    for n in ["collection-summary.json", "veat-collector-debug.log"] {
+        let p = vc.join(n);
+        if p.is_file() {
+            files.push(p);
+        }
+    }
+    files
+}
+
+#[derive(Serialize)]
+pub struct ExportFile {
+    pub path: String,
+    pub vcenter: String,
+    pub folder: String,
+    pub stamp: String,
+    pub size: u64,
+}
+
+/// Every collector workbook under `root`, newest first (for the comparison tool).
+pub fn all_exports(root: &Path) -> Vec<ExportFile> {
+    let mut v = Vec::new();
+    for d in vcenter_dirs(root) {
+        let folder = rel_of(root, &d);
+        let vcenter = d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if let Some(st) = stamp_of(&n)
+                    && n.ends_with(".xlsx")
+                {
+                    v.push(ExportFile {
+                        path: rel_of(root, &e.path()),
+                        vcenter: vcenter.clone(),
+                        folder: folder.clone(),
+                        stamp: st.to_string(),
+                        size: e.metadata().map(|m| m.len()).unwrap_or(0),
+                    });
+                }
+            }
+        }
+    }
+    v.sort_by(|a, b| b.stamp.cmp(&a.stamp).then_with(|| a.path.cmp(&b.path)));
+    v
+}
+
+/// Newest run summary CSV directly in `dir`.
+pub fn latest_run_summary(dir: &Path) -> Option<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with("veat-collector-summary_") && n.ends_with(".csv")).unwrap_or(false))
+        .collect();
+    v.sort();
+    v.pop()
+}
+
+/// Writes a ZIP of `items` (files or folders) to `w`, names relative to `base`, under `prefix/`.
+pub fn write_zip<W: Write>(w: W, base: &Path, items: &[PathBuf], prefix: &str) -> Result<u64> {
+    use zip::write::SimpleFileOptions;
+    let mut z = zip::ZipWriter::new_stream(w);
+    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
+    let deflated = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).compression_level(Some(6)).large_file(true);
+    let mut n = 0u64;
+    let mut stack: Vec<PathBuf> = items.iter().rev().cloned().collect();
+    let mut files: Vec<PathBuf> = Vec::new();
+    while let Some(p) = stack.pop() {
+        if p.is_dir() {
+            if let Ok(rd) = std::fs::read_dir(&p) {
+                let mut v: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|x| !x.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with('.') || n.ends_with(".partial")).unwrap_or(true)).collect();
+                v.sort();
+                stack.extend(v.into_iter().rev());
+            }
+        } else if p.is_file() {
+            files.push(p);
+        }
+    }
+    for f in files {
+        let rel = f.strip_prefix(base).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+        let name = if prefix.is_empty() { rel } else { format!("{prefix}/{rel}") };
+        let lower = name.to_ascii_lowercase();
+        let opts = if lower.ends_with(".xlsx") || lower.ends_with(".zip") || lower.ends_with(".gz") { stored } else { deflated };
+        let modified = std::fs::metadata(&f).ok().and_then(|m| m.modified().ok());
+        let opts = match modified.and_then(zip_time) {
+            Some(dt) => opts.last_modified_time(dt),
+            None => opts,
+        };
+        z.start_file(name, opts)?;
+        let mut src = std::fs::File::open(&f).with_context(|| format!("cannot read {}", f.display()))?;
+        n += std::io::copy(&mut src, &mut z)?;
+    }
+    z.finish()?;
+    Ok(n)
+}
+
+fn zip_time(t: SystemTime) -> Option<zip::DateTime> {
+    let d: chrono::DateTime<chrono::Local> = t.into();
+    use chrono::{Datelike, Timelike};
+    zip::DateTime::from_date_and_time(d.year() as u16, d.month() as u8, d.day() as u8, d.hour() as u8, d.minute() as u8, d.second() as u8).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stamps_and_paths() {
+        assert_eq!(stamp_of("RVTools_export_all_2026-12-05_13.51.03.xlsx"), Some("2026-12-05_13.51.03"));
+        assert_eq!(stamp_of("RVTools_export_all_2026-12-05_13.51.03_csv"), Some("2026-12-05_13.51.03"));
+        assert_eq!(stamp_of("RVTools_export_all_2026-12-05_13.51.03.xlsx.partial"), None);
+        assert_eq!(stamp_of("RVTools_export_all_x.xlsx"), None);
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("exports");
+        std::fs::create_dir_all(root.join("vc1/RVTools_export_all_2026-01-01_00.00.00_csv")).unwrap();
+        std::fs::write(root.join("vc1/RVTools_export_all_2026-01-01_00.00.00.xlsx"), b"a").unwrap();
+        std::fs::write(root.join("vc1/RVTools_export_all_2026-02-01_00.00.00.xlsx"), b"b").unwrap();
+        std::fs::write(root.join("vc1/collection-summary.json"), b"{}").unwrap();
+        std::fs::write(d.path().join("secret.txt"), b"x").unwrap();
+        assert!(resolve(&root, "vc1").is_ok());
+        assert!(resolve(&root, "../secret.txt").is_err());
+        assert!(resolve(&root, "vc1/../../secret.txt").is_err());
+        assert!(resolve(&root, "/etc/passwd").is_err() || resolve(&root, "/etc/passwd").unwrap().starts_with(root.canonicalize().unwrap()));
+        assert!(resolve(&root, ".hidden").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(d.path().join("secret.txt"), root.join("link")).unwrap();
+            assert!(resolve(&root, "link").is_err(), "symlinks out of the root are refused");
+        }
+        let l = latest_files(&root.join("vc1"));
+        let names: Vec<String> = l.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+        assert_eq!(names, vec!["RVTools_export_all_2026-02-01_00.00.00.xlsx", "collection-summary.json"]);
+        assert_eq!(vcenter_dirs(&root).len(), 1);
+        let mut buf = Vec::new();
+        write_zip(&mut buf, &root, &l, "latest").unwrap();
+        let mut za = zip::ZipArchive::new(std::io::Cursor::new(buf)).unwrap();
+        assert_eq!(za.len(), 2);
+        assert_eq!(za.by_index(0).unwrap().name(), "latest/vc1/RVTools_export_all_2026-02-01_00.00.00.xlsx");
+    }
+}

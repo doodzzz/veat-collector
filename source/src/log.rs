@@ -31,7 +31,7 @@ impl Level {
 }
 
 pub fn now_stamp() -> String {
-    chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string()
+    crate::util::now_fixed().format("%Y-%m-%dT%H:%M:%S%:z").to_string()
 }
 
 impl Log {
@@ -53,7 +53,9 @@ impl Log {
                     let _ = w.flush();
                 }
             }
-        if !self.quiet && level >= Level::Info {
+        if level >= Level::Info && crate::events::on() {
+            crate::events::emit(serde_json::json!({"ev": "log", "vc": self.tag, "level": level.label().trim(), "msg": msg}));
+        } else if !self.quiet && level >= Level::Info {
             let console = format!("[{}] {} {}", self.tag, level.label().trim(), msg);
             if level >= Level::Warn {
                 eprintln!("{console}");

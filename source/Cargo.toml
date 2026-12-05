@@ -1,10 +1,11 @@
 [package]
 name = "veat-collector"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
+rust-version = "1.88"
 
 [dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "signal", "process", "io-util", "net"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "rustls-tls-native-roots", "cookies", "gzip", "json"] }
 quick-xml = "0.38"
 rust_xlsxwriter = { version = "0.92", features = ["constant_memory", "chrono", "ryu"] }
@@ -22,6 +23,18 @@ aes = "0.8"
 anyhow = "1"
 futures = "0.3"
 libc = "0.2"
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
+axum = { version = "0.8", features = ["multipart"] }
+axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+x509-parser = "0.17"
+scrypt = { version = "0.11", default-features = false, features = ["simple", "std"] }
+zip = { version = "7", default-features = false, features = ["deflate"] }
+tokio-util = { version = "0.7", features = ["io", "io-util"] }
+toml = "0.8"
+flate2 = "1"
+rpassword = "7"
 
 [profile.release]
 opt-level = 3
