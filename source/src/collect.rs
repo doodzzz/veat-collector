@@ -66,6 +66,8 @@ pub struct Outcome {
     pub debug_log: String,
     pub warnings: Vec<String>,
     pub anonymized: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub uploads: Vec<crate::upload::UploadResult>,
 }
 
 fn describe(e: &anyhow::Error, host: &str, port: u16) -> String {

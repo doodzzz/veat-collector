@@ -87,6 +87,13 @@ impl WebConfig {
     pub fn admin_file(&self) -> PathBuf {
         self.data.join("web/admin.json")
     }
+    /// Upload destinations (secrets inside: 0600). Next to `ca/`, which holds their CA bundles.
+    pub fn destinations(&self) -> PathBuf {
+        self.data.join("destinations.json")
+    }
+    pub fn schedules(&self) -> PathBuf {
+        self.data.join("web/schedules.json")
+    }
 
     /// Creates the directory tree (private where it holds credentials or keys).
     pub fn ensure_dirs(&self) -> Result<()> {

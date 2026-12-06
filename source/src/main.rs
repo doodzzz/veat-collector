@@ -1,6 +1,7 @@
 //! VEAT-Collector — collects vCenter inventory into export workbooks for VEAT.
 
 mod anon;
+mod cloud;
 mod cell;
 mod collect;
 mod compare;
@@ -17,6 +18,7 @@ mod privileges;
 mod rest;
 mod schema;
 mod tags;
+mod upload;
 mod util;
 mod vim;
 mod vmrows;
@@ -66,6 +68,34 @@ enum Cmd {
     WebPassword(web::PasswordArgs),
     /// Create or show the web service TLS certificate
     WebCert(web::CertArgs),
+    /// Upload collections to Box or Google Drive (one ZIP per vCenter collection)
+    Upload(UploadArgs),
+    /// List the upload destinations, or test one
+    Destinations {
+        /// Destinations file (managed on the web page)
+        #[arg(long, value_name = "FILE", default_value = cloud::DEFAULT_FILE)]
+        destinations: PathBuf,
+        /// Sign in to this destination and check its folder
+        #[arg(long, value_name = "NAME")]
+        test: Option<String>,
+    },
+}
+
+#[derive(Args)]
+struct UploadArgs {
+    /// Destination name (as set up on the web page); repeatable
+    #[arg(long = "to", value_name = "NAME", required = true)]
+    to: Vec<String>,
+    /// Destinations file (managed on the web page)
+    #[arg(long, value_name = "FILE", default_value = cloud::DEFAULT_FILE)]
+    destinations: PathBuf,
+    /// A vCenter folder (its newest collection), a folder of vCenter folders (the newest of
+    /// each) or an export workbook / CSV folder (that collection)
+    #[arg(required = true, value_name = "PATH")]
+    paths: Vec<PathBuf>,
+    /// Print progress as JSON lines (used by the web service)
+    #[arg(long, hide = true)]
+    events: bool,
 }
 
 #[derive(Args, Clone)]
@@ -163,6 +193,12 @@ struct CollectArgs {
     /// Health threshold: VMs per datastore
     #[arg(long, default_value_t = defaults::HEALTH_VMS_PER_DATASTORE)]
     health_vms_per_datastore: i64,
+    /// After each vCenter, upload its collection (one ZIP) to this destination; repeatable
+    #[arg(long, value_name = "NAME")]
+    upload: Vec<String>,
+    /// Destinations file (managed on the web page)
+    #[arg(long, value_name = "FILE", default_value = cloud::DEFAULT_FILE)]
+    destinations: PathBuf,
     /// Only print warnings, errors and the final summary
     #[arg(short, long)]
     quiet: bool,
@@ -257,6 +293,8 @@ async fn real_main(cli: Cli) -> Result<i32> {
         Cmd::WebPassword(a) => web::web_password(a),
         Cmd::WebCert(a) => web::web_cert(a),
         Cmd::Collect(a) => collect_all(a).await,
+        Cmd::Upload(a) => upload::run(&a.destinations, &a.to, &a.paths, a.events).await,
+        Cmd::Destinations { destinations, test } => upload::destinations(&destinations, test.as_deref()).await,
     }
 }
 
@@ -306,6 +344,7 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
     } else {
         a.parallel
     };
+    let uploaders = upload::prepare(&a.destinations, &a.upload)?;
     let zone = if a.utc { util::Zone::Utc } else { util::parse_zone(a.timezone.as_deref().unwrap_or("local"))? };
     util::set_zone(zone);
     events::install_signal_handlers();
@@ -386,11 +425,23 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         let sem = sem.clone();
         let opts = opts.clone();
         let names = (t.server(), t.sdk_server(), t.ip.map(|i| i.to_string()).unwrap_or_default());
+        let ups = uploaders.clone();
         handles.push((
             names,
             tokio::spawn(async move {
-                let _permit = sem.acquire_owned().await.expect("semaphore");
-                collect::run(t, opts).await
+                let key = t.sdk_server();
+                let permit = sem.acquire_owned().await.expect("semaphore");
+                let mut o = collect::run(t, opts).await;
+                drop(permit);
+                if !ups.is_empty()
+                    && o.status.starts_with("ok")
+                    && !events::cancelled()
+                    && let Some(c) = upload::Collection::from_paths(&key, o.export.as_deref(), o.csv_dir.as_deref())
+                {
+                    // the vCenter is already reported done: upload events carry the progress
+                    o.uploads = upload::upload_collection(&ups, &c).await;
+                }
+                o
             }),
         ));
     }
@@ -414,7 +465,7 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
     let sum_csv = a.output.join(format!("veat-collector-summary_{stamp}.csv"));
     {
         let mut w = csv::Writer::from_path(&sum_csv)?;
-        w.write_record(["vcenter", "ip", "status", "vms", "hosts", "clusters", "datastores", "seconds", "user", "read_only", "version", "export", "debug_log", "message", "warnings"])?;
+        w.write_record(["vcenter", "ip", "status", "vms", "hosts", "clusters", "datastores", "seconds", "user", "read_only", "version", "export", "debug_log", "message", "warnings", "uploads"])?;
         for r in &results {
             w.write_record([
                 r.vcenter.clone(),
@@ -432,6 +483,7 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
                 r.debug_log.clone(),
                 r.message.clone(),
                 r.warnings.join(" | "),
+                upload::summary(&r.uploads),
             ])?;
         }
         w.flush()?;
@@ -453,6 +505,8 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
     let failed = results.iter().filter(|r| r.status == "failed").count();
     let cancelled = results.iter().filter(|r| r.status == "cancelled").count();
     let ok = results.len() - failed - cancelled;
+    let upload_failed = results.iter().flat_map(|r| r.uploads.iter()).filter(|u| u.status == "failed").count();
+    let uploaded = results.iter().flat_map(|r| r.uploads.iter()).filter(|u| u.status == "ok").count();
     events::emit(serde_json::json!({
         "ev": "finish",
         "ok": ok,
@@ -461,6 +515,8 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         "seconds": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
         "summary": sum_csv.display().to_string(),
         "anon_map": a.anon_map.as_ref().filter(|_| anon.is_some()).map(|p| p.display().to_string()),
+        "uploaded": uploaded,
+        "upload_failed": upload_failed,
     }));
     if !events::on() {
         print_summary(&results);
@@ -472,8 +528,11 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
             if cancelled > 0 { format!(" ({cancelled} cancelled)") } else { String::new() },
             sum_csv.display()
         );
+        if !uploaders.is_empty() {
+            println!("{uploaded} upload(s) done{}", if upload_failed > 0 { format!(", {upload_failed} failed (see the warnings above)") } else { String::new() });
+        }
     }
-    Ok(if cancelled > 0 { 130 } else if failed == 0 { 0 } else { 2 })
+    Ok(if cancelled > 0 { 130 } else if failed == 0 && upload_failed == 0 { 0 } else { 2 })
 }
 
 async fn check(a: CheckArgs) -> Result<i32> {

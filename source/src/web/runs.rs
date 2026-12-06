@@ -69,6 +69,18 @@ pub struct CollectOptions {
     pub health_vcpu_per_core: f64,
     #[serde(default = "d_vms")]
     pub health_vms_per_datastore: i64,
+    /// Upload destinations (ids): each vCenter's collection goes up as one ZIP.
+    #[serde(default)]
+    pub upload: Vec<String>,
+}
+
+/// Uploading existing collections.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct UploadOptions {
+    pub destinations: Vec<String>,
+    /// vCenter folders (their newest collection) or folders holding them, relative to the exports.
+    pub paths: Vec<String>,
 }
 
 fn d_parallel() -> usize {
@@ -205,6 +217,16 @@ pub fn collect_args(cfg: &WebConfig, o: &CollectOptions, run_id: &str) -> Result
             a.push(flag.into());
         }
     }
+    if !o.upload.is_empty() {
+        let list = crate::cloud::load(&cfg.destinations())?;
+        a.push("--destinations".into());
+        a.push(cfg.destinations().display().to_string());
+        for id in &o.upload {
+            let d = list.iter().find(|d| &d.id == id).ok_or_else(|| anyhow!("an upload destination no longer exists: choose the destinations again"))?;
+            a.push("--upload".into());
+            a.push(d.name.clone());
+        }
+    }
     let tz = o.timezone.trim();
     if !tz.is_empty() && !tz.eq_ignore_ascii_case("local") {
         a.push("--timezone".into());
@@ -226,12 +248,48 @@ pub fn collect_args(cfg: &WebConfig, o: &CollectOptions, run_id: &str) -> Result
     Ok((a, out, map))
 }
 
+/// `upload` arguments; paths stay relative to the exports folder (the child runs there).
+pub fn upload_args(cfg: &WebConfig, o: &UploadOptions) -> Result<Vec<String>> {
+    if o.destinations.is_empty() {
+        bail!("choose at least one destination");
+    }
+    if o.paths.is_empty() {
+        bail!("choose what to upload");
+    }
+    let list = crate::cloud::load(&cfg.destinations())?;
+    let mut a: Vec<String> = vec!["upload".into(), "--events".into(), "--destinations".into(), cfg.destinations().display().to_string()];
+    for id in &o.destinations {
+        let d = list.iter().find(|d| &d.id == id).ok_or_else(|| anyhow!("an upload destination no longer exists: choose the destinations again"))?;
+        a.push("--to".into());
+        a.push(d.name.clone());
+    }
+    let root = cfg.exports();
+    for p in &o.paths {
+        let abs = super::files::resolve(&root, p).map_err(|_| anyhow!("'{p}' is not in the exports folder"))?;
+        let rel = super::files::rel_of(&root, &abs);
+        a.push(if rel.is_empty() { ".".into() } else { rel });
+    }
+    Ok(a)
+}
+
 pub fn check_args(cfg: &WebConfig, o: &CheckOptions) -> Result<Vec<String>> {
     let input = store::named(&cfg.inputs(), &o.input, "csv").map_err(|_| anyhow!("choose a vCenter list (the selected one does not exist)"))?;
     range("vCenters at the same time", o.parallel, 1, 50)?;
     let mut a: Vec<String> = vec!["check".into(), "--events".into(), "-i".into(), input.display().to_string(), "--parallel".into(), o.parallel.to_string()];
     tls_args(cfg, o.verify_tls, &o.ca, o.timeout, o.use_env_proxy, &mut a)?;
     Ok(a)
+}
+
+/// Upload arguments as an administrator would type them: export paths made absolute.
+fn absolute_paths(args: &[String], exports: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut prev = "";
+    for (i, a) in args.iter().enumerate() {
+        let is_path = i > 0 && !a.starts_with("--") && !matches!(prev, "--to" | "--destinations");
+        out.push(if is_path { if a == "." { exports.display().to_string() } else { exports.join(a).display().to_string() } } else { a.clone() });
+        prev = a.as_str();
+    }
+    out
 }
 
 /// The command line an administrator would type for the same run.
@@ -271,6 +329,8 @@ pub struct VcRow {
     pub version: String,
     pub user: String,
     pub read_only: Option<bool>,
+    #[serde(default)]
+    pub uploads: Vec<crate::upload::UploadResult>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -297,6 +357,15 @@ pub struct Run {
     pub anonymized: bool,
     pub cancel_requested: bool,
     pub log_lines: usize,
+    /// Started by this schedule (id, name).
+    #[serde(default)]
+    pub schedule: Option<String>,
+    #[serde(default)]
+    pub schedule_name: String,
+    #[serde(default)]
+    pub uploaded: usize,
+    #[serde(default)]
+    pub upload_failed: usize,
 }
 
 impl Run {
@@ -482,9 +551,15 @@ impl Runs {
         format!("{}-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"), store::hex(&super::config::random_bytes::<2>()))
     }
 
-    /// Starts a collection or a check; returns the run id.
+    /// Starts a collection, a check or an upload; returns the run id.
     pub fn start(self: &Arc<Self>, kind: &str, options: serde_json::Value) -> Result<String> {
+        self.start_from(kind, options, None)
+    }
+
+    /// `origin`: the schedule (id, name) that started it.
+    pub fn start_from(self: &Arc<Self>, kind: &str, options: serde_json::Value, origin: Option<(String, String)>) -> Result<String> {
         let id = Self::new_id();
+        let mut cwd = self.cfg.data.clone();
         let (args, input, output, map, tz, anonymized) = match kind {
             "collect" => {
                 let o: CollectOptions = serde_json::from_value(options.clone()).map_err(|e| anyhow!("invalid options: {e}"))?;
@@ -499,6 +574,14 @@ impl Runs {
                 let o: CheckOptions = serde_json::from_value(options.clone()).map_err(|e| anyhow!("invalid options: {e}"))?;
                 (check_args(&self.cfg, &o)?, o.input.clone(), String::new(), None, String::new(), false)
             }
+            "upload" => {
+                let o: UploadOptions = serde_json::from_value(options.clone()).map_err(|e| anyhow!("invalid options: {e}"))?;
+                if let Some(a) = self.active_collect() {
+                    bail!("collection {a} is still running: upload after it finishes (or choose destinations in the collection options)");
+                }
+                cwd = self.cfg.exports();
+                (upload_args(&self.cfg, &o)?, String::new(), String::new(), None, String::new(), false)
+            }
             _ => bail!("unknown run type"),
         };
         let run = Run {
@@ -508,18 +591,20 @@ impl Runs {
             created: now(),
             input,
             options,
-            command: command_line(&args),
+            command: if kind == "upload" { command_line(&absolute_paths(&args, &self.cfg.exports())) } else { command_line(&args) },
             output,
             anon_map: map.as_ref().map(|m| m.file_name().unwrap().to_string_lossy().to_string()),
             timezone: tz,
             anonymized,
+            schedule_name: origin.as_ref().map(|o| o.1.clone()).unwrap_or_default(),
+            schedule: origin.map(|o| o.0),
             ..Default::default()
         };
         self.runs.lock().unwrap().insert(id.clone(), run);
         self.live.lock().unwrap().insert(id.clone(), Live { pid: None, log: Vec::new() });
         self.save(&id);
         let mut cmd = tokio::process::Command::new(&self.exe);
-        cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).current_dir(&self.cfg.data).kill_on_drop(false);
+        cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).current_dir(&cwd).env("VEATC_TMP", self.cfg.tmp()).kill_on_drop(false);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
@@ -640,8 +725,22 @@ impl Runs {
                     r.ok = v["ok"].as_u64().unwrap_or(0) as usize;
                     r.failed = v["failed"].as_u64().unwrap_or(0) as usize;
                     r.cancelled = v["cancelled"].as_u64().unwrap_or(0) as usize;
+                    r.uploaded = v["uploaded"].as_u64().unwrap_or(0) as usize;
+                    r.upload_failed = v["upload_failed"].as_u64().unwrap_or(0) as usize;
                     r.summary = summary;
                 });
+            }
+            "upload" => {
+                if let Ok(u) = serde_json::from_value::<crate::upload::UploadResult>(v["result"].clone()) {
+                    self.update(id, |r| {
+                        let row = Self::row(r, &vc);
+                        match row.uploads.iter_mut().find(|x| x.dest_id == u.dest_id) {
+                            Some(x) => *x = u,
+                            None => row.uploads.push(u),
+                        }
+                    });
+                    self.save(id);
+                }
             }
             "cancelling" => self.update(id, |r| r.status = "stopping".into()),
             _ => {}
@@ -672,8 +771,19 @@ impl Runs {
                 Some(130) => "cancelled".into(),
                 _ => "failed".into(),
             };
+            if r.kind == "upload" {
+                r.uploaded = r.vcenters.iter().flat_map(|v| v.uploads.iter()).filter(|u| u.status == "ok").count();
+                r.upload_failed = r.vcenters.iter().flat_map(|v| v.uploads.iter()).filter(|u| u.status == "failed").count();
+            }
+            for v in r.vcenters.iter_mut() {
+                for u in v.uploads.iter_mut().filter(|u| u.status == "uploading") {
+                    u.status = if r.cancel_requested { "cancelled".into() } else { "failed".into() };
+                }
+            }
             if let Some(e) = err {
                 r.message = e;
+            } else if r.upload_failed > 0 && r.message.is_empty() {
+                r.message = format!("{} upload(s) failed: see the vCenter rows", r.upload_failed);
             } else if r.status == "failed" && r.message.is_empty() {
                 r.message = format!("the collector process ended with exit code {}", code.map(|c| c.to_string()).unwrap_or_else(|| "unknown (killed)".into()));
             }

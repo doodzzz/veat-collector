@@ -4,8 +4,9 @@ mod api;
 mod assets;
 mod auth;
 mod config;
-mod files;
+pub mod files;
 mod runs;
+mod schedule;
 mod store;
 mod tlscert;
 
@@ -77,6 +78,9 @@ pub struct App {
     pub tls: RustlsConfig,
     pub exe: PathBuf,
     pub started: chrono::DateTime<chrono::Utc>,
+    pub schedules: Arc<schedule::Scheduler>,
+    /// Serialises changes to the destinations file.
+    pub dest_lock: tokio::sync::Mutex<()>,
 }
 
 pub type S = Arc<App>;
@@ -224,7 +228,9 @@ pub async fn serve(a: ServeArgs) -> Result<i32> {
     let exe = std::env::current_exe().context("cannot locate the veat-collector binary")?;
     let runs = runs::Runs::load(&cfg, exe.clone());
     let tls = RustlsConfig::from_pem_file(&cfg.tls_cert, &cfg.tls_key).await.context("cannot load the TLS certificate")?;
-    let app = Arc::new(App { cfg: cfg.clone(), auth: auth::Auth::default(), runs, tls: tls.clone(), exe, started: chrono::Utc::now() });
+    let schedules = schedule::Scheduler::load(&cfg, runs.clone());
+    schedules.spawn();
+    let app = Arc::new(App { cfg: cfg.clone(), auth: auth::Auth::default(), runs, tls: tls.clone(), exe, started: chrono::Utc::now(), schedules, dest_lock: tokio::sync::Mutex::new(()) });
 
     let sweeper = app.clone();
     tokio::spawn(async move {

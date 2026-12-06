@@ -3,7 +3,7 @@
 use super::auth::{self, Login};
 use super::config::{self, random_bytes};
 use super::runs::{self, CollectOptions};
-use super::{assets, files, store, tlscert, Token, S};
+use super::{assets, files, store, tlscert, App, Token, S};
 use crate::schema;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path as UrlPath, Query, State};
@@ -64,6 +64,14 @@ pub fn routes(app: S) -> Router {
         .route("/api/anon/key/upload", post(anon_key_upload))
         .route("/api/anon/maps/{name}", get(download_map).delete(delete_map))
         .route("/api/runs", get(list_runs).post(start_run))
+        .route("/api/destinations", get(dest_list).post(dest_create))
+        .route("/api/destinations/{id}", axum::routing::put(dest_update).delete(dest_delete))
+        .route("/api/destinations/{id}/test", post(dest_test))
+        .route("/api/schedules", get(sched_list).post(sched_create))
+        .route("/api/schedules/preview", post(sched_preview))
+        .route("/api/schedules/{id}", axum::routing::put(sched_update).delete(sched_delete))
+        .route("/api/schedules/{id}/enabled", post(sched_enable))
+        .route("/api/schedules/{id}/run", post(sched_run))
         .route("/api/runs/{id}", get(get_run).delete(delete_run))
         .route("/api/runs/{id}/log", get(run_log))
         .route("/api/runs/{id}/cancel", post(cancel_run))
@@ -472,6 +480,10 @@ async fn delete_input(State(app): State<S>, UrlPath(name): UrlPath<String>) -> R
     if let Some(r) = app.runs.list().into_iter().find(|r| r.active() && r.input == name) {
         return err(StatusCode::CONFLICT, format!("run {} is using this list right now", r.id));
     }
+    let used = app.schedules.using_file(Some(&name), None);
+    if !used.is_empty() {
+        return err(StatusCode::CONFLICT, format!("schedule(s) {} use this list: change or delete them first", used.join(", ")));
+    }
     std::fs::remove_file(p)?;
     Ok(Json(json!({"ok": true})))
 }
@@ -497,6 +509,14 @@ async fn upload_ca(State(app): State<S>, m: Multipart) -> R<Json<Value>> {
 
 async fn delete_ca(State(app): State<S>, UrlPath(name): UrlPath<String>) -> R<Json<Value>> {
     let p = store::named(&app.cfg.ca(), &name, "pem").map_err(|e| ApiError(StatusCode::NOT_FOUND, format!("{e:#}")))?;
+    let used = app.schedules.using_file(None, Some(&name));
+    if !used.is_empty() {
+        return err(StatusCode::CONFLICT, format!("schedule(s) {} use this CA bundle: change or delete them first", used.join(", ")));
+    }
+    let dests: Vec<String> = crate::cloud::load(&app.cfg.destinations())?.into_iter().filter(|d| d.ca.iter().any(|c| c == &name)).map(|d| d.name).collect();
+    if !dests.is_empty() {
+        return err(StatusCode::CONFLICT, format!("upload destination(s) {} use this CA bundle: change them first", dests.join(", ")));
+    }
     std::fs::remove_file(p)?;
     Ok(Json(json!({"ok": true})))
 }
@@ -707,4 +727,219 @@ async fn self_signed(State(app): State<S>, Json(b): Json<SelfSignedReq>) -> R<Js
         .await
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("certificate stored but not loaded: {e}")))?;
     Ok(Json(json!(info)))
+}
+
+// ---------------------------------------------------------------- upload destinations
+
+fn save_destinations(app: &App, list: &[crate::cloud::Destination]) -> R<()> {
+    let body = serde_json::to_vec_pretty(&json!({"destinations": list})).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    config::write_private(&app.cfg.destinations(), &body, 0o600, &app.cfg.data)?;
+    Ok(())
+}
+
+/// Destination form: secrets may be left empty on an update to keep the stored ones.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DestReq {
+    name: String,
+    kind: String,
+    folder: String,
+    #[serde(default)]
+    proxy: String,
+    #[serde(default)]
+    ca: Vec<String>,
+    #[serde(default)]
+    box_client_id: String,
+    #[serde(default)]
+    box_client_secret: String,
+    #[serde(default)]
+    box_subject_type: String,
+    #[serde(default)]
+    box_subject_id: String,
+    /// The service account key file's text.
+    #[serde(default)]
+    google_key: String,
+}
+
+fn apply(app: &App, d: &mut crate::cloud::Destination, b: DestReq) -> R<()> {
+    if d.kind.is_empty() || d.kind != b.kind {
+        // a new destination, or its type changed: every secret must come with the form
+        d.box_client_secret.clear();
+        d.google_key = None;
+    }
+    d.name = b.name;
+    d.kind = b.kind;
+    d.folder = b.folder;
+    d.proxy = b.proxy;
+    for c in &b.ca {
+        store::named(&app.cfg.ca(), c, "pem").map_err(|_| ApiError(StatusCode::BAD_REQUEST, format!("CA bundle '{c}' does not exist")))?;
+    }
+    d.ca = b.ca;
+    d.box_client_id = b.box_client_id;
+    if !b.box_client_secret.trim().is_empty() {
+        d.box_client_secret = b.box_client_secret;
+    }
+    d.box_subject_type = b.box_subject_type;
+    d.box_subject_id = b.box_subject_id;
+    if !b.google_key.trim().is_empty() {
+        if b.google_key.len() > 64 * 1024 {
+            return err(StatusCode::BAD_REQUEST, "the key file is too large");
+        }
+        let v: Value = serde_json::from_str(&b.google_key).map_err(|_| ApiError(StatusCode::BAD_REQUEST, "the key file is not JSON: download a JSON key for the service account".into()))?;
+        d.google_key = Some(v);
+    }
+    d.validate()?;
+    d.last_test = None;
+    Ok(())
+}
+
+async fn dest_list(State(app): State<S>) -> R<Json<Value>> {
+    let list = crate::cloud::load(&app.cfg.destinations())?;
+    Ok(Json(json!(list.iter().map(|d| {
+        let mut v = d.public();
+        v["schedules"] = json!(app.schedules.using_destination(&d.id));
+        v
+    }).collect::<Vec<_>>())))
+}
+
+async fn dest_create(State(app): State<S>, Json(b): Json<DestReq>) -> R<Json<Value>> {
+    let _g = app.dest_lock.lock().await;
+    let mut list = crate::cloud::load(&app.cfg.destinations())?;
+    let mut d = crate::cloud::Destination::default();
+    apply(&app, &mut d, b)?;
+    if list.iter().any(|x| x.name.eq_ignore_ascii_case(&d.name)) {
+        return err(StatusCode::CONFLICT, format!("a destination named '{}' already exists", d.name));
+    }
+    if list.len() >= 50 {
+        return err(StatusCode::BAD_REQUEST, "at most 50 destinations");
+    }
+    d.id = format!("d-{}", store::hex(&random_bytes::<5>()));
+    d.created = chrono::Utc::now().timestamp();
+    let id = d.id.clone();
+    list.push(d);
+    save_destinations(&app, &list)?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn dest_update(State(app): State<S>, UrlPath(id): UrlPath<String>, Json(b): Json<DestReq>) -> R<Json<Value>> {
+    let _g = app.dest_lock.lock().await;
+    let mut list = crate::cloud::load(&app.cfg.destinations())?;
+    if list.iter().any(|x| x.id != id && x.name.eq_ignore_ascii_case(b.name.trim())) {
+        return err(StatusCode::CONFLICT, format!("a destination named '{}' already exists", b.name.trim()));
+    }
+    let d = list.iter_mut().find(|x| x.id == id).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such destination".into()))?;
+    let mut nd = d.clone();
+    apply(&app, &mut nd, b)?;
+    *d = nd;
+    save_destinations(&app, &list)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn dest_delete(State(app): State<S>, UrlPath(id): UrlPath<String>) -> R<Json<Value>> {
+    let _g = app.dest_lock.lock().await;
+    let mut list = crate::cloud::load(&app.cfg.destinations())?;
+    let used = app.schedules.using_destination(&id);
+    if !used.is_empty() {
+        return err(StatusCode::CONFLICT, format!("schedule(s) {} upload here: change or delete them first", used.join(", ")));
+    }
+    if let Some(r) = app.runs.list().into_iter().find(|r| r.active() && r.options.to_string().contains(&format!("\"{id}\""))) {
+        return err(StatusCode::CONFLICT, format!("run {} is uploading here right now", r.id));
+    }
+    let n = list.len();
+    list.retain(|d| d.id != id);
+    if list.len() == n {
+        return err(StatusCode::NOT_FOUND, "no such destination");
+    }
+    save_destinations(&app, &list)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn dest_test(State(app): State<S>, UrlPath(id): UrlPath<String>) -> R<Json<Value>> {
+    let list = crate::cloud::load(&app.cfg.destinations())?;
+    let d = list.iter().find(|x| x.id == id).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such destination".into()))?.clone();
+    let u = crate::cloud::Uploader::new(&d, &app.cfg.ca())?;
+    let res = tokio::time::timeout(std::time::Duration::from_secs(90), u.test()).await.unwrap_or_else(|_| Err(anyhow::anyhow!("no answer within 90 seconds")));
+    let t = crate::cloud::TestResult { at: chrono::Utc::now().timestamp(), ok: res.is_ok(), message: match &res { Ok(m) => m.clone(), Err(e) => format!("{e:#}") } };
+    {
+        let _g = app.dest_lock.lock().await;
+        let mut list = crate::cloud::load(&app.cfg.destinations())?;
+        if let Some(x) = list.iter_mut().find(|x| x.id == id) {
+            x.last_test = Some(t.clone());
+            save_destinations(&app, &list)?;
+        }
+    }
+    Ok(Json(json!(t)))
+}
+
+// ---------------------------------------------------------------- schedules
+
+async fn sched_list(State(app): State<S>) -> Json<Value> {
+    Json(json!({"schedules": app.schedules.view(), "server_zone": chrono::Local::now().format("UTC%:z").to_string()}))
+}
+
+async fn sched_create(State(app): State<S>, Json(b): Json<super::schedule::Schedule>) -> R<Json<Value>> {
+    let id = app.schedules.create(b)?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn sched_update(State(app): State<S>, UrlPath(id): UrlPath<String>, Json(b): Json<super::schedule::Schedule>) -> R<Json<Value>> {
+    app.schedules.update(&id, b).map_err(|e| {
+        let m = format!("{e:#}");
+        ApiError(if m == "no such schedule" { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST }, m)
+    })?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn sched_delete(State(app): State<S>, UrlPath(id): UrlPath<String>) -> R<Json<Value>> {
+    app.schedules.delete(&id).map_err(|e| ApiError(StatusCode::NOT_FOUND, format!("{e:#}")))?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct EnableReq {
+    enabled: bool,
+}
+
+async fn sched_enable(State(app): State<S>, UrlPath(id): UrlPath<String>, Json(b): Json<EnableReq>) -> R<Json<Value>> {
+    app.schedules.set_enabled(&id, b.enabled).map_err(|e| ApiError(StatusCode::NOT_FOUND, format!("{e:#}")))?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn sched_run(State(app): State<S>, UrlPath(id): UrlPath<String>) -> R<Json<Value>> {
+    if app.schedules.get(&id).is_none() {
+        return err(StatusCode::NOT_FOUND, "no such schedule");
+    }
+    let run = app.schedules.fire(&id, 0).map_err(|e| {
+        let m = format!("{e:#}");
+        ApiError(if m.contains("still running") { StatusCode::CONFLICT } else { StatusCode::BAD_REQUEST }, m)
+    })?;
+    Ok(Json(json!({"id": run})))
+}
+
+/// Next run times of a schedule being edited (not saved).
+#[derive(Deserialize)]
+struct PreviewReq {
+    frequency: String,
+    time: String,
+    #[serde(default)]
+    weekdays: Vec<u32>,
+    #[serde(default)]
+    monthday: i32,
+    timezone: String,
+}
+
+async fn sched_preview(Json(b): Json<PreviewReq>) -> R<Json<Value>> {
+    let mut s: super::schedule::Schedule = serde_json::from_value(json!({
+        "name": "preview", "frequency": b.frequency, "time": b.time, "weekdays": b.weekdays, "monthday": b.monthday,
+        "timezone": b.timezone, "options": {"input": ""}
+    }))
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+    if chrono::NaiveTime::parse_from_str(s.time.trim(), "%H:%M").is_err() {
+        return err(StatusCode::BAD_REQUEST, "the time must be HH:MM (24-hour), e.g. 02:00");
+    }
+    crate::util::parse_zone(&s.timezone)?;
+    s.weekdays.sort();
+    s.weekdays.dedup();
+    let next = super::schedule::next_runs(&s, chrono::Utc::now(), 3);
+    Ok(Json(json!({"describe": s.describe(), "next": next.iter().map(|t| json!({"at": t.timestamp(), "label": super::schedule::label(&s, *t)})).collect::<Vec<_>>()})))
 }

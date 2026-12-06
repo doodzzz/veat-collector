@@ -83,6 +83,13 @@ pub fn is_cancel(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.downcast_ref::<Cancelled>().is_some())
 }
 
+static STOP_NOTE: OnceLock<&'static str> = OnceLock::new();
+
+/// What the first stop signal prints (the default speaks of vCenter sessions).
+pub fn set_stop_note(s: &'static str) {
+    let _ = STOP_NOTE.set(s);
+}
+
 /// SIGTERM / SIGINT: first one cancels gracefully, a second one exits at once.
 pub fn install_signal_handlers() {
     #[cfg(unix)]
@@ -98,7 +105,7 @@ pub fn install_signal_handlers() {
                 eprintln!("second stop signal: exiting now (vCenter sessions still open will time out on their own)");
                 std::process::exit(130);
             }
-            eprintln!("stopping: finishing open requests and logging out of every vCenter (send the signal again to exit at once)");
+            eprintln!("{}", STOP_NOTE.get().copied().unwrap_or("stopping: finishing open requests and logging out of every vCenter (send the signal again to exit at once)"));
             emit(serde_json::json!({"ev": "cancelling"}));
             cancel();
         }

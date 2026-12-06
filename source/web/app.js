@@ -179,10 +179,12 @@ const NAV = [
   ['#/exports', 'folder-open', 'Exports'],
   ['#/runs', 'history', 'Runs'],
   ['#/collect', 'play', 'New collection'],
+  ['#/schedules', 'calendar', 'Schedules'],
   ['Configuration'],
   ['#/inputs', 'list', 'vCenter lists'],
   ['#/certificates', 'certificate', 'Certificates'],
   ['#/anonymization', 'shield-check', 'Anonymization'],
+  ['#/uploads', 'upload-cloud', 'Uploads'],
   ['Tools'],
   ['#/tools', 'two-way-arrows', 'Compare & layout'],
   ['Administration'],
@@ -224,7 +226,7 @@ function markNav() {
   const h = location.hash.split('?')[0];
   $$('.v-nav .nav-link').forEach((a) => {
     const href = a.getAttribute('href');
-    a.classList.toggle('active', h === href || (href === '#/runs' && h.startsWith('#/runs/')));
+    a.classList.toggle('active', h === href || (href === '#/runs' && h.startsWith('#/runs/')) || (href === '#/schedules' && h.startsWith('#/schedules/')));
   });
 }
 
@@ -234,7 +236,7 @@ async function pollActive() {
     const pill = $('#running-pill'); if (!pill) return;
     const r = runs.find((x) => x.kind === 'collect') || runs[0];
     pill.classList.toggle('hidden', !r);
-    if (r) { pill.href = `#/runs/${r.id}`; $('span', pill).textContent = r.kind === 'collect' ? 'Collection running' : 'Connection test running'; }
+    if (r) { pill.href = `#/runs/${r.id}`; $('span', pill).textContent = { collect: 'Collection running', check: 'Connection test running', upload: 'Upload running' }[r.kind] || 'Running'; }
   } catch (e) { /* ignore */ }
 }
 
@@ -255,6 +257,9 @@ const ROUTES = [
   [/^#\/runs$/, pageRuns],
   [/^#\/runs\/([\w-]+)$/, pageRun],
   [/^#\/collect$/, pageCollect],
+  [/^#\/schedules$/, pageSchedules],
+  [/^#\/schedules\/(new|s-[0-9a-f]+)$/, pageScheduleEdit],
+  [/^#\/uploads$/, pageUploads],
   [/^#\/inputs$/, pageInputs],
   [/^#\/certificates$/, pageCerts],
   [/^#\/anonymization$/, pageAnon],
@@ -358,6 +363,7 @@ async function pageExports(el) {
   const actions = [
     d.vcenters_below ? dl(latestUrl, d.is_vcenter ? 'Download latest export (ZIP)' : `Download latest export of ${plural(d.vcenters_below, 'vCenter')} (ZIP)`, 'btn btn-primary') : '',
     d.path ? dl(`/api/files/zip?path=${enc(d.path)}`, 'Download this folder (ZIP)', 'btn btn-outline') : '',
+    d.vcenters_below ? `<button class="btn btn-outline" id="upload-here">${ic('upload-cloud')}Upload${d.is_vcenter ? '' : ` latest of ${plural(d.vcenters_below, 'vCenter')}`}</button>` : '',
     `<button class="btn btn-outline btn-icon" id="refresh" title="Refresh">${ic('refresh')}</button>`,
   ].join('');
   const crumbs = `<nav class="crumbs" aria-label="Folder">${d.crumbs.map((c, i) => i === d.crumbs.length - 1 ? `<span class="here">${esc(c.name)}</span>` : `<a href="#/exports?path=${enc(c.path)}">${esc(c.name)}</a><span class="sep">/</span>`).join('')}</nav>`;
@@ -384,7 +390,7 @@ async function pageExports(el) {
       if (e.vcenter) {
         const v = e.vcenter;
         info = `${v.status ? statusHtml(v.status) : ''}<div class="muted small">${plural(v.exports, 'export')}${v.latest ? `, latest ${esc(fmtStamp(v.latest))}` : ''}${v.anonymized ? ' · anonymized' : ''}</div>`;
-        act = `${v.latest ? dl(`/api/files/latest?path=${p}`, 'Latest') : ''}${dl(`/api/files/zip?path=${p}`, 'All (ZIP)')}`;
+        act = `${v.latest ? dl(`/api/files/latest?path=${p}`, 'Latest') : ''}${dl(`/api/files/zip?path=${p}`, 'All (ZIP)')}${v.latest ? `<button class="btn btn-sm btn-link" data-up="${esc(e.path)}">${ic('upload-cloud')}Upload</button>` : ''}`;
       } else {
         info = `<span class="muted">${e.kind === 'csvdir' ? 'CSV files' : 'Folder'}${e.items != null ? ` · ${plural(e.items, 'item')}` : ''}</span>`;
         act = dl(`/api/files/zip?path=${p}`, 'ZIP');
@@ -403,6 +409,9 @@ async function pageExports(el) {
     ${d.summary && !d.is_vcenter ? `<p class="muted small mt-10">Latest run summary: ${dl(`/api/files/download?path=${enc(d.summary)}`, esc(d.summary.split('/').pop()), 'btn btn-sm btn-link')}</p>` : ''}`;
   $('#refresh', el).onclick = () => route();
   $$('[data-view]', el).forEach((b) => { b.onclick = () => viewFile(b.getAttribute('data-view')); });
+  const uh = $('#upload-here', el);
+  if (uh) uh.onclick = () => uploadDialog([d.path || '.'], d.is_vcenter ? `the newest collection of <b>${esc(d.crumbs[d.crumbs.length - 1].name)}</b>` : `the newest collection of each of the ${plural(d.vcenters_below, 'vCenter')} in this folder`);
+  $$('[data-up]', el).forEach((b) => { b.onclick = () => uploadDialog([b.dataset.up], `the newest collection of <b>${esc(b.dataset.up.split('/').pop())}</b>`); });
 }
 
 async function viewFile(path) {
@@ -416,22 +425,67 @@ async function viewFile(path) {
 }
 
 // ---------------------------------------------------------------- runs
+const KIND = { collect: 'Collection', check: 'Connection test', upload: 'Upload' };
+
 function runSummary(r) {
   if (r.kind === 'check') return `${r.ok} reachable, ${r.failed} failed`;
+  if (r.kind === 'upload') {
+    const parts = [`${r.uploaded || 0} uploaded`];
+    if (r.upload_failed) parts.push(`${r.upload_failed} failed`);
+    if (r.cancelled) parts.push(`${r.cancelled} stopped`);
+    return parts.join(', ');
+  }
   const parts = [`${r.ok} of ${r.vcenters.length} collected`];
   if (r.failed) parts.push(`${r.failed} failed`);
   if (r.cancelled) parts.push(`${r.cancelled} stopped`);
+  if (r.uploaded || r.upload_failed) parts.push(`${r.uploaded || 0} uploaded${r.upload_failed ? `, ${r.upload_failed} upload(s) failed` : ''}`);
   return parts.join(', ');
+}
+
+/** Upload results as labels: a link to the uploaded file when it worked, the reason when not. */
+function uploadChips(list) {
+  return (list || []).map((u) => {
+    const cls = { ok: 'label-success', failed: 'label-danger', uploading: 'label-info' }[u.status] || '';
+    const icon = { ok: 'success-standard', failed: 'error-standard', uploading: 'sync', cancelled: 'ban' }[u.status] || 'info-standard';
+    const tip = u.status === 'ok' ? `${u.folder}/${u.file} · ${fmtSize(u.bytes)}${u.replaced ? ' · replaced the earlier upload' : ''}` : (u.message || u.status);
+    const inner = `${ic(icon, u.status === 'uploading' ? 'spin' : '')}<span>${esc(u.kind)} · ${esc(u.dest)}</span>`;
+    return u.status === 'ok' && u.url ? `<a class="label lbl-ic ${cls}" href="${esc(u.url)}" target="_blank" rel="noopener" title="${esc(tip)}">${inner}</a>` : `<span class="label lbl-ic ${cls}" title="${esc(tip)}">${inner}</span>`;
+  }).join(' ');
+}
+function uploadErrors(list) {
+  return (list || []).filter((u) => u.status === 'failed').map((u) => `<div class="small bad-text">${esc(u.kind)} '${esc(u.dest)}': ${esc(u.message)}</div>`).join('');
+}
+
+/** Pick destinations and upload these export paths (vCenter folders or folders holding them). */
+async function uploadDialog(paths, what) {
+  let dests;
+  try { dests = await api('GET', '/api/destinations'); } catch (e) { toast(e.message, 'error'); return; }
+  if (!dests.length) {
+    await modal({ title: 'Upload', body: `<p>No upload destination yet. Set up Box or Google Drive under <a href="#/uploads">Uploads</a> first.</p>`, ok: '', cancel: 'Close' });
+    return;
+  }
+  const body = `<p>Uploads ${what}: one ZIP per vCenter (newest collection: workbook, CSV files, summary and debug log) into a folder named after the collection date. The anonymization map never leaves this server.</p>
+    <div class="check-list" id="ud">${dests.map((d, i) => `<div class="clr-checkbox-wrapper"><input type="checkbox" class="clr-checkbox" id="ud-${i}" value="${esc(d.id)}" ${dests.length === 1 ? 'checked' : ''}><label for="ud-${i}">${esc(d.kind_label)} · <b>${esc(d.name)}</b>${d.last_test && !d.last_test.ok ? ' <span class="label label-danger">last test failed</span>' : ''}</label></div>`).join('')}</div>`;
+  const id = await modal({
+    title: 'Upload', body, ok: 'Upload', size: 'modal-lg',
+    onOk: async (w) => {
+      const chosen = $$('#ud input:checked', w).map((c) => c.value);
+      if (!chosen.length) { toast('Choose at least one destination', 'warn'); return false; }
+      const r = await api('POST', '/api/runs', { kind: 'upload', options: { destinations: chosen, paths } });
+      return r.id;
+    },
+  });
+  if (id && id !== true) location.hash = `#/runs/${id}`;
 }
 
 async function pageRuns(el) {
   const runs = await api('GET', '/api/runs');
   const rows = runs.map((r) => `<tr><td><a href="#/runs/${esc(r.id)}">${esc(fmtTime(r.created))}</a><div class="muted small mono">${esc(r.id)}</div></td>
-    <td>${r.kind === 'collect' ? 'Collection' : 'Connection test'}${r.anonymized ? ' <span class="label label-purple">anonymized</span>' : ''}</td>
-    <td>${esc(r.input)}</td><td>${statusHtml(r.status)}</td><td>${esc(runSummary(r))}</td><td class="nowrap">${r.finished ? fmtDur(r.seconds) : ''}</td>
+    <td>${KIND[r.kind] || esc(r.kind)}${r.anonymized ? ' <span class="label label-purple">anonymized</span>' : ''}${r.schedule_name ? ` <a class="label lbl-ic" href="#/schedules" title="Started by this schedule">${ic('calendar')}<span>${esc(r.schedule_name)}</span></a>` : ''}</td>
+    <td>${r.kind === 'upload' ? esc((r.options?.paths || []).map((x) => x === '.' ? 'all exports' : x).join(', ')) : esc(r.input)}</td><td>${statusHtml(r.status)}</td><td>${esc(runSummary(r))}</td><td class="nowrap">${r.finished ? fmtDur(r.seconds) : ''}</td>
     <td class="act">${['running', 'starting', 'stopping'].includes(r.status) ? `<button class="btn btn-sm btn-link" data-stop="${esc(r.id)}">${ic('stop')}Stop</button>` : `<button class="btn btn-sm btn-link" data-del="${esc(r.id)}">${ic('trash')}Remove</button>`}</td></tr>`).join('');
-  el.innerHTML = `${head('Runs', 'Collections and connection tests started from this page. Removing a run here keeps its exported files.', `<a class="btn btn-primary" href="#/collect">${ic('play')}New collection</a><button class="btn btn-outline btn-icon" id="refresh" title="Refresh">${ic('refresh')}</button>`)}
-    ${runs.length ? `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>Started</th><th>Type</th><th>vCenter list</th><th>Status</th><th>Result</th><th>Duration</th><th class="right"></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyBox('history', 'No runs yet.', '<p><a class="btn btn-primary" href="#/collect">Start a collection</a></p>')}`;
+  el.innerHTML = `${head('Runs', 'Collections, connection tests and uploads started from this page or by a schedule. Removing a run here keeps its exported files.', `<a class="btn btn-primary" href="#/collect">${ic('play')}New collection</a><button class="btn btn-outline btn-icon" id="refresh" title="Refresh">${ic('refresh')}</button>`)}
+    ${runs.length ? `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>Started</th><th>Type</th><th>vCenter list / folders</th><th>Status</th><th>Result</th><th>Duration</th><th class="right"></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyBox('history', 'No runs yet.', '<p><a class="btn btn-primary" href="#/collect">Start a collection</a></p>')}`;
   $('#refresh', el).onclick = () => route();
   $$('[data-del]', el).forEach((b) => { b.onclick = async () => { if (await confirmBox('Remove run', 'Remove this run from the list? Its exported files stay in Exports.', 'Remove')) { try { await api('DELETE', `/api/runs/${b.dataset.del}`); route(); } catch (e) { toast(e.message, 'error'); } } }; });
   $$('[data-stop]', el).forEach((b) => { b.onclick = () => stopRun(b.dataset.stop); });
@@ -446,7 +500,12 @@ async function stopRun(id) {
 
 const PHASES = { starting: 'Starting', connecting: 'Connecting', login: 'Signing in', privileges: 'Checking privileges', inventory: 'Reading inventory', hosts: 'Reading hosts', vms: 'Reading VMs', tabs: 'Building tabs', fileinfo: 'Browsing datastores', writing: 'Writing files' };
 
-function vcProgress(v) {
+function vcProgress(v, kind) {
+  if (kind === 'upload') {
+    if (['running', 'starting'].includes(v.status)) return `<div class="prog"><div class="bar ind"><i data-w="0"></i></div><span class="pct">Uploading</span></div>`;
+    return statusHtml(v.status, { ok: 'Uploaded', failed: 'Upload failed' }[v.status]);
+  }
+  if ((v.uploads || []).some((u) => u.status === 'uploading')) return `<div class="prog"><div class="bar ind"><i data-w="0"></i></div><span class="pct">Uploading</span></div>`;
   if (['running', 'starting'].includes(v.status)) {
     const known = v.phase === 'vms' && v.total > 0;
     const pct = known ? Math.round((v.done / v.total) * 100) : 0;
@@ -466,6 +525,7 @@ async function pageRun(el, id) {
       r.kind === 'collect' && !active && r.ok ? dl(`/api/files/latest?path=${enc(outPath)}`, 'Download latest exports (ZIP)', 'btn btn-primary') : '',
       r.kind === 'collect' ? `<a class="btn btn-outline" href="#/exports?path=${enc(outPath)}">${ic('folder-open')}Open output folder</a>` : '',
       r.kind === 'check' && !active ? `<a class="btn btn-primary" href="#/collect?input=${enc(r.input)}">${ic('play')}Collect this list</a>` : '',
+      r.schedule ? `<a class="btn btn-outline" href="#/schedules/${enc(r.schedule)}">${ic('calendar')}Schedule</a>` : '',
     ].join('');
     const o = r.options || {};
     const chips = r.kind === 'collect' ? [
@@ -475,23 +535,30 @@ async function pageRun(el, id) {
       o.get_file_info ? '<span class="label">vFileInfo</span>' : '', o.exclude_tags ? '<span class="label">no tags</span>' : '',
       o.exclude_custom_annotations ? '<span class="label">no custom attributes</span>' : '', o.allow_write_privileges ? '<span class="label label-danger">write privileges allowed</span>' : '',
       `<span class="label">time zone: ${esc(r.timezone || 'local')}</span>`, `<span class="label">${esc(o.parallel)} at a time</span>`,
+      (o.upload || []).length ? `<span class="label lbl-ic label-info">${ic('upload-cloud')}<span>upload to ${plural(o.upload.length, 'destination')}</span></span>` : '',
     ].join('') : '';
     const col = r.kind === 'collect';
-    const rows = r.vcenters.map((v) => `<tr><td><div class="name-cell">${ic('network-globe')}<span class="nm">${esc(v.vc)}</span></div>${v.version ? `<div class="muted small">${esc(v.version)}</div>` : ''}</td>
-      <td>${vcProgress(v)}</td>${col ? `<td class="nowrap">${v.vms || v.hosts ? `${v.vms} VMs · ${v.hosts} hosts` : ''}</td><td class="nowrap">${v.seconds ? fmtDur(v.seconds) : ''}</td>` : ''}
-      <td>${esc(v.message)}${v.warnings?.length ? `<div class="small warn-text">${plural(v.warnings.length, 'warning')}: ${esc(v.warnings[0])}${v.warnings.length > 1 ? ' …' : ''}</div>` : ''}</td>
-      ${col ? `<td class="act">${v.export ? dl(`/api/files/download?path=${enc(v.export)}`, 'Workbook') : ''}${v.folder ? `<a class="btn btn-sm btn-link" href="#/exports?path=${enc(v.folder)}">${ic('folder-open')}Folder</a>` : ''}</td>` : ''}</tr>`).join('');
+    const upl = r.kind === 'upload' || (o.upload || []).length > 0;
+    const isUp = r.kind === 'upload';
+    const rows = r.vcenters.map((v) => `<tr><td><div class="name-cell">${ic(isUp ? 'folder' : 'network-globe')}<span class="nm">${esc(v.vc)}</span></div>${v.version ? `<div class="muted small">${esc(v.version)}</div>` : ''}</td>
+      <td>${vcProgress(v, r.kind)}</td>${col ? `<td class="nowrap">${v.vms || v.hosts ? `${v.vms} VMs · ${v.hosts} hosts` : ''}</td><td class="nowrap">${v.seconds ? fmtDur(v.seconds) : ''}</td>` : ''}
+      ${upl ? `<td>${uploadChips(v.uploads)}${uploadErrors(v.uploads)}</td>` : ''}
+      ${isUp ? '' : `<td>${esc(v.message)}${v.warnings?.length ? `<div class="small warn-text">${plural(v.warnings.length, 'warning')}: ${esc(v.warnings[0])}${v.warnings.length > 1 ? ' …' : ''}</div>` : ''}</td>`}
+      ${col || isUp ? `<td class="act">${v.export ? dl(`/api/files/download?path=${enc(v.export)}`, 'Workbook') : ''}${v.folder ? `<a class="btn btn-sm btn-link" href="#/exports?path=${enc(v.folder)}">${ic('folder-open')}Folder</a>` : ''}</td>` : ''}</tr>`).join('');
     const okN = r.vcenters.filter((v) => (col ? v.status.startsWith('ok') : v.status === 'ok')).length;
     const badN = r.vcenters.filter((v) => v.status === 'failed' || v.status === 'interrupted').length;
-    return `${head(col ? 'Collection' : 'Connection test', `Started ${esc(fmtTime(r.created))} from <b>${esc(r.input)}</b>${r.finished ? ` · ${fmtDur(r.seconds)}` : ''}`, actions)}
+    const sub = isUp ? `Started ${esc(fmtTime(r.created))}${r.finished ? ` · ${fmtDur(r.seconds)}` : ''}`
+      : `Started ${esc(fmtTime(r.created))} from <b>${esc(r.input)}</b>${r.schedule_name ? ` by schedule <b>${esc(r.schedule_name)}</b>` : ''}${r.finished ? ` · ${fmtDur(r.seconds)}` : ''}`;
+    return `${head(KIND[r.kind] || r.kind, sub, actions)}
       <div class="stat-row"><div class="stat"><div class="k">Status</div><div class="v sm">${statusHtml(r.status)}</div></div>
-        <div class="stat"><div class="k">vCenters</div><div class="v">${r.vcenters.length}</div></div>
-        <div class="stat"><div class="k">${col ? 'Collected' : 'Reachable'}</div><div class="v">${okN}</div></div>
+        <div class="stat"><div class="k">${isUp ? 'Collections' : 'vCenters'}</div><div class="v">${r.vcenters.length}</div></div>
+        <div class="stat"><div class="k">${isUp ? 'Uploaded' : col ? 'Collected' : 'Reachable'}</div><div class="v">${okN}</div></div>
         <div class="stat"><div class="k">Failed</div><div class="v">${badN}</div></div>
-        ${col ? `<div class="stat"><div class="k">VMs / hosts</div><div class="v">${r.vcenters.reduce((a, v) => a + (v.vms || 0), 0)} / ${r.vcenters.reduce((a, v) => a + (v.hosts || 0), 0)}</div></div>` : ''}</div>
+        ${col ? `<div class="stat"><div class="k">VMs / hosts</div><div class="v">${r.vcenters.reduce((a, v) => a + (v.vms || 0), 0)} / ${r.vcenters.reduce((a, v) => a + (v.hosts || 0), 0)}</div></div>` : ''}
+        ${upl && !isUp ? `<div class="stat"><div class="k">Uploads</div><div class="v">${r.vcenters.reduce((a, v) => a + (v.uploads || []).filter((u) => u.status === 'ok').length, 0)}</div></div>` : ''}</div>
       ${r.message ? alertBox(r.status === 'failed' || r.status === 'interrupted' ? 'error' : 'info', esc(r.message)) : ''}
       ${chips ? `<div class="chips mb-14">${chips}</div>` : ''}
-      <div class="table-wrap"><table class="table table-compact"><thead><tr><th>vCenter</th><th>Progress</th>${col ? '<th>Inventory</th><th>Time</th>' : ''}<th>Message</th>${col ? '<th class="right">Files</th>' : ''}</tr></thead><tbody>${rows || '<tr><td colspan="6" class="muted">Waiting for the collector to start…</td></tr>'}</tbody></table></div>
+      <div class="table-wrap"><table class="table table-compact"><thead><tr><th>${isUp ? 'Collection' : 'vCenter'}</th><th>Progress</th>${col ? '<th>Inventory</th><th>Time</th>' : ''}${upl ? '<th>Upload</th>' : ''}${isUp ? '' : '<th>Message</th>'}${col || isUp ? '<th class="right">Files</th>' : ''}</tr></thead><tbody>${rows || '<tr><td colspan="6" class="muted">Waiting for the collector to start…</td></tr>'}</tbody></table></div>
       ${r.anon_map && !active ? `<p class="small mt-10">${ic('lock')} The anonymization map of this run is kept privately on the server: <a href="#/anonymization">Anonymization</a>.</p>` : ''}`;
   };
   let r = await api('GET', `/api/runs/${id}`);
@@ -536,7 +603,7 @@ async function pageRun(el, id) {
       addLines(lg.lines); after += lg.lines.length;
       if (!isActive(r)) {
         clearInterval(timer); timer = null;
-        if (was) toast(r.kind === 'collect' ? `Collection finished: ${runSummary(r)}` : `Connection test finished: ${runSummary(r)}`, r.status === 'completed' ? 'success' : 'warn');
+        if (was) toast(`${KIND[r.kind] || 'Run'} finished: ${runSummary(r)}`, r.status === 'completed' ? 'success' : 'warn');
         pollActive();
       }
     } catch (e) { /* keep polling */ }
@@ -552,7 +619,7 @@ function tzOptions(m, value) {
   return select('o-tz', opts, value || 'local');
 }
 
-function cliPreview(o, m) {
+function cliPreview(o, m, dests = []) {
   const a = ['veat-collector collect', `-i ${m.inputs_dir}/${o.input || '<list.csv>'}`, `-o ${m.exports_dir}${o.output ? `/${o.output}` : ''}`, `--parallel ${o.parallel}`];
   if (o.verify_tls) o.ca.forEach((c) => a.push(`--ca-bundle ${m.data_dir}/ca/${c}`)); else a.push('--bypass-ssl-check');
   a.push(`--timeout ${o.timeout}`);
@@ -562,31 +629,55 @@ function cliPreview(o, m) {
   if (o.exclude_tags) a.push('--exclude-tags'); if (o.exclude_custom_annotations) a.push('--exclude-custom-annotations');
   if (o.get_file_info) a.push('--get-file-info'); if (o.allow_write_privileges) a.push('--allow-write-privileges');
   if (o.timezone && o.timezone !== 'local') a.push(`--timezone ${o.timezone}`);
+  (o.upload || []).forEach((id) => { const x = dests.find((y) => y.id === id); if (x) a.push(`--upload ${/^[\w.-]+$/.test(x.name) ? x.name : `'${x.name.replace(/'/g, "'\\''")}'`}`); });
   const d = m.defaults;
   [['vm_batch', '--vm-batch'], ['vm_parallel', '--vm-parallel'], ['health_disk_free', '--health-disk-free'], ['health_datastore_free', '--health-datastore-free'], ['health_vcpu_per_core', '--health-vcpu-per-core'], ['health_vms_per_datastore', '--health-vms-per-datastore']]
     .forEach(([k, f]) => { if (Number(o[k]) !== Number(d[k])) a.push(`${f} ${o[k]}`); });
   return a.join(' ');
 }
 
-async function pageCollect(el) {
+async function pageCollect(el) { return collectForm(el, null); }
+
+const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];
+function browserZone() { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; } }
+
+/** The collection form; with `sched` it edits a schedule (same options plus when to run). */
+async function collectForm(el, sched) {
   const m = S.meta;
-  const [inputs, cas, active] = await Promise.all([api('GET', '/api/inputs'), api('GET', '/api/ca'), api('GET', '/api/runs?active=1')]);
+  const [inputs, cas, active, dests] = await Promise.all([api('GET', '/api/inputs'), api('GET', '/api/ca'), api('GET', '/api/runs?active=1'), api('GET', '/api/destinations')]);
   const want = qs().get('input');
-  const d = m.defaults;
+  const d = sched ? { ...m.defaults, ...sched.options } : m.defaults;
   const usable = inputs.filter((i) => !i.error);
-  const running = active.find((r) => r.kind === 'collect');
-  el.innerHTML = `${head('New collection', 'Every option of <span class="mono">veat-collector collect</span>. The defaults match the command line.')}
+  const running = sched ? null : active.find((r) => r.kind === 'collect');
+  const sz = sched ? (sched.timezone || (m.timezones.includes(browserZone()) ? browserZone() : 'local')) : '';
+  const schedSet = sched ? `<div class="fieldset"><h3>${ic('calendar')}Schedule</h3><p class="hint">The web service starts this collection at these times. One collection runs at a time: a schedule that comes due during another collection waits for it (up to an hour).</p>
+        ${field('s-name', 'Name', `<input class="clr-input" id="s-name" maxlength="64" value="${esc(sched.name || '')}" placeholder="e.g. Weekly production">`)}
+        ${toggle('s-enabled', 'Enabled', sched.enabled !== false, 'Off keeps the schedule without running it.')}
+        ${field('s-freq', 'Repeat', select('s-freq', [['daily', 'Every day'], ['weekly', 'Weekly, on chosen days'], ['monthly', 'Monthly, on a day of the month']], sched.frequency || 'weekly'))}
+        <div class="clr-form-control" data-f="s-days"><label class="clr-control-label">Days</label><div class="clr-control-container"><div class="day-row" id="s-days">${WEEKDAYS.map(([n, t]) => `<div class="clr-checkbox-wrapper"><input type="checkbox" class="clr-checkbox" id="sd-${n}" value="${n}" ${(sched.weekdays || [7]).includes(n) ? 'checked' : ''}><label for="sd-${n}">${t}</label></div>`).join('')}</div><span class="clr-subtext" data-help=""></span></div></div>
+        ${field('s-mday', 'Day of the month', select('s-mday', [...Array.from({ length: 31 }, (_, i) => [i + 1, String(i + 1)]), [-1, 'Last day']], sched.monthday || 1), 'Day 29-31 runs on the last day in shorter months.')}
+        ${field('s-time', 'Time', `<input class="clr-input" type="time" id="s-time" value="${esc(sched.time || '02:00')}">`, '24-hour clock')}
+        ${field('s-tz', 'Time zone', select('s-tz', [['local', `Server local time (${m.server_zone}, UTC${m.server_offset})`], ['UTC', 'UTC'], ...m.timezones.map((z) => [z, z])], sz))}
+        <div class="clr-form-control"><label class="clr-control-label">Next runs</label><div class="clr-control-container"><div id="s-next" class="next-runs muted">…</div></div></div>
+      </div>` : '';
+  const upSet = `<div class="fieldset"><h3>${ic('upload-cloud')}Upload</h3><p class="hint">After each vCenter, its collection goes up as one ZIP (workbook, CSV files, summary and debug log) into a folder named after the collection date. The anonymization map never leaves this server.</p>
+        <div class="clr-form-control" data-f="o-up"><label class="clr-control-label">Upload to</label><div class="clr-control-container">
+          <div class="check-list" id="o-up">${dests.length ? dests.map((x) => `<div class="clr-checkbox-wrapper"><input type="checkbox" class="clr-checkbox" id="up-${esc(x.id)}" value="${esc(x.id)}" ${(d.upload || []).includes(x.id) ? 'checked' : ''}><label for="up-${esc(x.id)}">${esc(x.kind_label)} · <b>${esc(x.name)}</b>${x.last_test && !x.last_test.ok ? ' <span class="label label-danger">last test failed</span>' : ''}</label></div>`).join('') : '<span class="muted">No destination yet.</span>'}</div>
+          <span class="clr-subtext">Set up Box or Google Drive under <a href="#/uploads">Uploads</a>.</span></div></div>
+      </div>`;
+  el.innerHTML = `${sched ? head(sched.id ? `Schedule: ${sched.name}` : 'New schedule', 'When to run, and every option of <span class="mono">veat-collector collect</span> for each run.') : head('New collection', 'Every option of <span class="mono">veat-collector collect</span>. The defaults match the command line.')}
     ${running ? alertBox('warn', `Collection <a href="#/runs/${esc(running.id)}">${esc(running.id)}</a> is still running. One collection runs at a time.`) : ''}
     ${usable.length ? '' : alertBox('info', 'Upload a vCenter list first: <a href="#/inputs">vCenter lists</a>.')}
     <div class="form-grid"><form class="clr-form clr-form-horizontal v-form" id="cf" novalidate>
+      ${schedSet}
       <div class="fieldset"><h3>${ic('list')}vCenters</h3><p class="hint">The list holds FQDN, IP, user name and password per vCenter (up to 50 collected at the same time).</p>
-        ${field('o-input', 'vCenter list', select('o-input', usable.length ? usable.map((i) => [i.name, `${i.name} (${plural(i.vcenters, 'vCenter')})`]) : [['', 'No vCenter list uploaded']], want || usable[0]?.name || ''), '<a href="#/inputs">Upload or manage lists</a>')}
+        ${field('o-input', 'vCenter list', select('o-input', usable.length ? usable.map((i) => [i.name, `${i.name} (${plural(i.vcenters, 'vCenter')})`]) : [['', 'No vCenter list uploaded']], want || (sched && d.input) || usable[0]?.name || ''), '<a href="#/inputs">Upload or manage lists</a>')}
         ${field('o-parallel', 'vCenters at the same time', `<input class="clr-input" type="number" id="o-parallel" min="1" max="50" value="${d.parallel}">`, '1 to 50')}
       </div>
       <div class="fieldset"><h3>${ic('lock')}Connection</h3>
         ${toggle('o-verify', 'Verify vCenter certificates', d.verify_tls, 'Off skips certificate checks (--bypass-ssl-check).')}
         <div class="clr-form-control" data-f="o-ca"><label class="clr-control-label">Trusted CA certificates</label><div class="clr-control-container">
-          <div class="check-list" id="o-ca">${cas.length ? cas.map((c) => `<div class="clr-checkbox-wrapper"><input type="checkbox" class="clr-checkbox" id="ca-${esc(c.name)}" value="${esc(c.name)}"><label for="ca-${esc(c.name)}">${esc(c.name)} <span class="muted small">${esc(c.certs[0]?.subject || '')}</span></label></div>`).join('') : '<span class="muted">None uploaded: the system trust store is used.</span>'}</div>
+          <div class="check-list" id="o-ca">${cas.length ? cas.map((c) => `<div class="clr-checkbox-wrapper"><input type="checkbox" class="clr-checkbox" id="ca-${esc(c.name)}" value="${esc(c.name)}" ${(d.ca || []).includes(c.name) ? 'checked' : ''}><label for="ca-${esc(c.name)}">${esc(c.name)} <span class="muted small">${esc(c.certs[0]?.subject || '')}</span></label></div>`).join('') : '<span class="muted">None uploaded: the system trust store is used.</span>'}</div>
           <span class="clr-subtext">Add your VMCA root certificates under <a href="#/certificates">Certificates</a>.</span></div></div>
         ${field('o-timeout', 'Request timeout (seconds)', `<input class="clr-input" type="number" id="o-timeout" min="30" max="3600" value="${d.timeout}">`, '30 to 3600')}
         ${toggle('o-proxy', 'Use the server proxy settings', d.use_env_proxy, 'Off connects to vCenter directly (HTTPS_PROXY is ignored).')}
@@ -597,6 +688,7 @@ async function pageCollect(el) {
         ${toggle('o-csv', 'CSV files', d.csv, 'One CSV file per sheet, in a folder named after the workbook of the same run.')}
         ${field('o-tz', 'Time zone for timestamps', tzOptions(m, d.timezone), 'Timestamps and file names use this time zone; Photon OS servers usually run in UTC.')}
       </div>
+      ${upSet}
       <div class="fieldset"><h3>${ic('details')}Content</h3>
         ${toggle('o-tags', 'vSphere tags', !d.exclude_tags, 'Off = --exclude-tags.')}
         ${toggle('o-attrs', 'Custom attributes', !d.exclude_custom_annotations, 'Off = --exclude-custom-annotations.')}
@@ -619,11 +711,12 @@ async function pageCollect(el) {
         ${field('o-hvms', 'VMs per datastore above', `<input class="clr-input" type="number" id="o-hvms" min="1" max="100000" value="${d.health_vms_per_datastore}">`)}
       </div>
     </form>
-    <div class="side-panel"><div class="card"><div class="card-header">${ic('play')}Start</div><div class="card-block">
+    <div class="side-panel"><div class="card"><div class="card-header">${ic(sched ? 'calendar' : 'play')}${sched ? 'Save' : 'Start'}</div><div class="card-block">
       <p class="muted small mt-0">Files go to <span class="mono" id="dest"></span>, one folder per vCenter, with a debug log each.</p>
-      <div class="row-gap"><button class="btn btn-primary" id="go" ${usable.length && !running ? '' : 'disabled'}>${ic('play')}Start collection</button>
+      <div class="row-gap">${sched ? `<button class="btn btn-primary" id="save" ${usable.length ? '' : 'disabled'}>${ic('check')}Save schedule</button><a class="btn btn-outline" href="#/schedules">Cancel</a>`
+        : `<button class="btn btn-primary" id="go" ${usable.length && !running ? '' : 'disabled'}>${ic('play')}Start collection</button>`}
         <button class="btn btn-outline" id="test" ${usable.length ? '' : 'disabled'}>${ic('network-globe')}Test connections</button></div>
-      <button id="reset" class="btn btn-link btn-sm ml-0">${ic('refresh')}Reset to defaults</button>
+      ${sched ? '' : `<button id="reset" class="btn btn-link btn-sm ml-0">${ic('refresh')}Reset to defaults</button><button id="as-sched" class="btn btn-link btn-sm ml-0">${ic('calendar')}Save as a schedule</button>`}
       <div class="section-title mt-14">Command line equivalent</div>
       <div class="cmd-wrap"><pre class="cmd" id="cli"></pre><button class="btn btn-sm btn-link copy" id="copy">${ic('copy')}</button></div>
     </div></div></div></div>`;
@@ -637,6 +730,11 @@ async function pageCollect(el) {
     get_file_info: v('o-fileinfo').checked, allow_write_privileges: v('o-write').checked, timezone: v('o-tz').value,
     vm_batch: Number(v('o-batch').value), vm_parallel: Number(v('o-vmpar').value),
     health_disk_free: Number(v('o-hdisk').value), health_datastore_free: Number(v('o-hds').value), health_vcpu_per_core: Number(v('o-hcpu').value), health_vms_per_datastore: Number(v('o-hvms').value),
+    upload: $$('#o-up input:checked', el).map((c) => c.value),
+  });
+  const readSched = () => ({
+    name: v('s-name').value.trim(), enabled: v('s-enabled').checked, frequency: v('s-freq').value, time: v('s-time').value,
+    weekdays: $$('#s-days input:checked', el).map((c) => Number(c.value)), monthday: Number(v('s-mday').value), timezone: v('s-tz').value,
   });
   const validate = (o) => {
     const rules = [
@@ -659,7 +757,7 @@ async function pageCollect(el) {
     const o = read();
     $('#anon-opts', el).classList.toggle('hidden', !o.anonymize);
     $('[data-f="o-ca"]', el).classList.toggle('hidden', !o.verify_tls);
-    $('#cli', el).textContent = cliPreview(o, m);
+    $('#cli', el).textContent = cliPreview(o, m, dests);
     $('#dest', el).textContent = `${m.exports_dir}${o.output ? `/${o.output}` : ''}`;
     validate(o);
     return o;
@@ -668,8 +766,46 @@ async function pageCollect(el) {
   form.addEventListener('input', refresh); form.addEventListener('change', refresh);
   refresh();
   $('#copy', el).onclick = () => copyText($('#cli', el).textContent);
-  $('#reset', el).onclick = (e) => { e.preventDefault(); route(); };
-  $('#go', el).onclick = async () => {
+  if (sched) {
+    let pt = null; let seq = 0;
+    const showWhen = () => {
+      const f = v('s-freq').value;
+      $('[data-f="s-days"]', el).classList.toggle('hidden', f !== 'weekly');
+      $('[data-f="s-mday"]', el).classList.toggle('hidden', f !== 'monthly');
+      clearTimeout(pt);
+      pt = setTimeout(async () => {
+        if (!$('#s-freq', el)) return; // the page has moved on
+        const sc = readSched(); const my = ++seq;
+        if (sc.frequency === 'weekly' && !sc.weekdays.length) { $('#s-next', el).textContent = 'Choose at least one day.'; return; }
+        try {
+          const p = await api('POST', '/api/schedules/preview', { frequency: sc.frequency, time: sc.time, weekdays: sc.weekdays, monthday: sc.monthday, timezone: sc.timezone }, { quiet: true });
+          if (my === seq && $('#s-next', el)) $('#s-next', el).innerHTML = `<div class="small">${esc(p.describe)}</div>${p.next.map((x) => `<div class="mono small">${esc(x.label)}</div>`).join('')}`;
+        } catch (e) { if ($('#s-next', el)) $('#s-next', el).textContent = e.message; }
+      }, 250);
+    };
+    ['s-freq', 's-time', 's-tz', 's-mday'].forEach((i) => v(i).addEventListener('change', showWhen));
+    v('s-time').addEventListener('input', showWhen);
+    $$('#s-days input', el).forEach((c) => c.addEventListener('change', showWhen));
+    showWhen();
+    $('#save', el).onclick = async () => {
+      const o = refresh(); const sc = readSched();
+      setErr(el, 's-name', sc.name ? '' : 'Give the schedule a name');
+      setErr(el, 's-days', sc.frequency === 'weekly' && !sc.weekdays.length ? 'Choose at least one day' : '');
+      if (!sc.name || (sc.frequency === 'weekly' && !sc.weekdays.length)) { toast('Some values need attention (marked in red)', 'warn'); return; }
+      if (!o.input) { toast('Choose a vCenter list', 'warn'); return; }
+      if (!validate(o)) { toast('Some values need attention (marked in red)', 'warn'); return; }
+      $('#save', el).disabled = true;
+      try {
+        if (sched.id) await api('PUT', `/api/schedules/${sched.id}`, { ...sc, options: o });
+        else await api('POST', '/api/schedules', { ...sc, options: o });
+        toast('Schedule saved'); location.hash = '#/schedules';
+      } catch (e) { toast(e.message, 'error'); $('#save', el).disabled = false; }
+    };
+  } else {
+    $('#reset', el).onclick = (e) => { e.preventDefault(); route(); };
+    $('#as-sched', el).onclick = (e) => { e.preventDefault(); const o = refresh(); try { sessionStorage.setItem('veatc.schedDraft', JSON.stringify(o)); } catch (x) { /* private mode */ } location.hash = '#/schedules/new'; };
+  }
+  if (!sched) $('#go', el).onclick = async () => {
     const o = refresh();
     if (!o.input) { toast('Choose a vCenter list', 'warn'); return; }
     if (!validate(o)) { toast('Some values need attention (marked in red)', 'warn'); return; }
@@ -850,6 +986,136 @@ async function pageTools(el) {
       $('#c-copy', t).onclick = () => copyText(r.report);
     } catch (ex2) { $('#c-out', t).innerHTML = alertBox('error', esc(ex2.message)); } finally { b.disabled = false; $('#c-busy', t).innerHTML = ''; }
   };
+}
+
+
+// ---------------------------------------------------------------- schedules
+async function pageSchedules(el) {
+  const [d, dests] = await Promise.all([api('GET', '/api/schedules'), api('GET', '/api/destinations')]);
+  const dn = (id) => dests.find((x) => x.id === id);
+  const rows = d.schedules.map((s) => {
+    const last = s.last;
+    const lastHtml = last ? `${last.run ? `<a href="#/runs/${esc(last.run)}">${statusHtml(last.status === 'started' ? 'running' : last.status, { skipped: 'Skipped', error: 'Not started' }[last.status])}</a>` : statusHtml(last.status === 'skipped' ? 'cancelled' : 'failed', { skipped: 'Skipped', error: 'Not started' }[last.status])}
+      <div class="muted small">${esc(fmtTime(last.at))}${last.message ? ` · ${esc(last.message)}` : ''}</div>` : '<span class="muted">Not run yet</span>';
+    const ups = (s.options.upload || []).map((id) => { const x = dn(id); return x ? `<span class="label lbl-ic">${ic('upload-cloud')}<span>${esc(x.kind_label)} · ${esc(x.name)}</span></span>` : ''; }).join(' ');
+    return `<tr class="${s.enabled ? '' : 'disabled-row'}"><td><a href="#/schedules/${esc(s.id)}" class="nm">${esc(s.name)}</a><div class="muted small">${esc(s.describe)}</div></td>
+      <td>${s.enabled ? (s.waiting ? `${statusHtml('queued', 'Waiting for a running collection')}` : s.next.length ? `<div class="mono small">${esc(s.next[0].label)}</div>${s.next[1] ? `<div class="muted small mono">then ${esc(s.next[1].label)}</div>` : ''}` : '<span class="muted">—</span>') : '<span class="muted">Disabled</span>'}</td>
+      <td>${esc(s.options.input)}${s.options.anonymize ? ' <span class="label label-purple">anonymized</span>' : ''}</td>
+      <td>${ups || '<span class="muted">No upload</span>'}</td>
+      <td>${lastHtml}</td>
+      <td><div class="clr-toggle-wrapper"><input type="checkbox" class="clr-toggle" id="en-${esc(s.id)}" data-en="${esc(s.id)}" ${s.enabled ? 'checked' : ''}><label for="en-${esc(s.id)}">${s.enabled ? 'On' : 'Off'}</label></div></td>
+      <td class="act"><button class="btn btn-sm btn-link" data-run="${esc(s.id)}">${ic('play')}Run now</button><a class="btn btn-sm btn-link" href="#/schedules/${esc(s.id)}">${ic('pencil')}Edit</a><button class="btn btn-sm btn-link" data-del="${esc(s.id)}" data-name="${esc(s.name)}">${ic('trash')}Delete</button></td></tr>`;
+  }).join('');
+  el.innerHTML = `${head('Schedules', `Collections that run by themselves, daily, weekly or monthly, with their own options and uploads. The web service starts them; times are shown in each schedule's time zone (this server: ${esc(d.server_zone)}).`, `<a class="btn btn-primary" href="#/schedules/new">${ic('plus')}New schedule</a><button class="btn btn-outline btn-icon" id="refresh" title="Refresh">${ic('refresh')}</button>`)}
+    ${d.schedules.length ? `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>Schedule</th><th>Next run</th><th>vCenter list</th><th>Upload</th><th>Last run</th><th>Enabled</th><th class="right"></th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="muted small mt-10">Runs missed while the web service is stopped are not made up later. A schedule that comes due while another collection runs waits up to an hour, then is skipped.</p>`
+      : emptyBox('calendar', 'No schedules yet.', '<p><a class="btn btn-primary" href="#/schedules/new">Create a schedule</a></p>')}`;
+  $('#refresh', el).onclick = () => route();
+  $$('[data-en]', el).forEach((t) => { t.onchange = async () => { try { await api('POST', `/api/schedules/${t.dataset.en}/enabled`, { enabled: t.checked }); toast(t.checked ? 'Schedule enabled' : 'Schedule disabled'); route(); } catch (e) { toast(e.message, 'error'); t.checked = !t.checked; } }; });
+  $$('[data-run]', el).forEach((b) => { b.onclick = async () => { b.disabled = true; try { const r = await api('POST', `/api/schedules/${b.dataset.run}/run`, {}); location.hash = `#/runs/${r.id}`; } catch (e) { toast(e.message, 'error'); b.disabled = false; } }; });
+  $$('[data-del]', el).forEach((b) => { b.onclick = async () => { if (await confirmBox('Delete schedule', `Delete the schedule <b>${esc(b.dataset.name)}</b>? Its earlier runs and exports stay.`)) { try { await api('DELETE', `/api/schedules/${b.dataset.del}`); toast('Schedule deleted'); route(); } catch (e) { toast(e.message, 'error'); } } }; });
+  const t = setInterval(() => { if (!document.hidden && $('#refresh', el)) route(); }, 30000);
+  return () => clearInterval(t);
+}
+
+async function pageScheduleEdit(el, id) {
+  if (id === 'new') {
+    let draft = null;
+    try { draft = JSON.parse(sessionStorage.getItem('veatc.schedDraft') || 'null'); sessionStorage.removeItem('veatc.schedDraft'); } catch (e) { /* none */ }
+    return collectForm(el, { id: '', name: '', enabled: true, frequency: 'weekly', time: '02:00', weekdays: [7], monthday: 1, timezone: '', options: draft || {} });
+  }
+  const d = await api('GET', '/api/schedules');
+  const s = d.schedules.find((x) => x.id === id);
+  if (!s) throw new Error('This schedule no longer exists.');
+  return collectForm(el, s);
+}
+
+// ---------------------------------------------------------------- uploads (destinations)
+function destForm(x, cas) {
+  const box = !x || x.kind !== 'gdrive';
+  const has = x && x.has_secret;
+  return `<form class="clr-form clr-form-horizontal v-form" id="df" novalidate>
+    ${field('d-kind', 'Service', select('d-kind', [['box', 'Box'], ['gdrive', 'Google Drive (Shared Drive)']], x ? x.kind : 'box'))}
+    ${field('d-name', 'Name', `<input class="clr-input" id="d-name" maxlength="64" value="${esc(x?.name || '')}" placeholder="e.g. Customer archive">`)}
+    ${field('d-folder', 'Folder', `<input class="clr-input wide" id="d-folder" value="${esc(x?.folder || '')}" placeholder="Folder link or ID">`, '<span class="kb">Paste the folder’s link or its ID.</span> <span class="kg">The folder must be in a Shared Drive.</span>')}
+    <div class="kb ${box ? '' : 'hidden'}">
+      ${field('d-cid', 'Client ID', `<input class="clr-input wide" id="d-cid" value="${esc(x?.box_client_id || '')}" autocomplete="off">`, 'Developer Console › your app › Configuration')}
+      ${field('d-sec', 'Client secret', `<input class="clr-input wide" id="d-sec" type="password" autocomplete="new-password" placeholder="${has && x.kind === 'box' ? 'Stored: leave empty to keep it' : ''}">`)}
+      ${field('d-stype', 'Uploads as', select('d-stype', [['enterprise', 'The app’s service account (enterprise ID)'], ['user', 'A managed user (user ID)']], x?.box_subject_type || 'enterprise'))}
+      ${field('d-sid', 'Enterprise or user ID', `<input class="clr-input" id="d-sid" value="${esc(x?.box_subject_id || '')}" inputmode="numeric">`, 'Enterprise ID: Admin Console › Account & Billing. User ID: Admin Console › Users.')}
+    </div>
+    <div class="kg ${box ? 'hidden' : ''}">
+      ${field('d-key', 'Service account key', '<input type="file" id="d-key" accept=".json,application/json">', has && x.kind === 'gdrive' ? `Stored key of <span class="mono">${esc(x.google_client_email)}</span>: choose a file only to replace it.` : 'The JSON key file of the service account (Google Cloud › IAM › Service accounts › Keys).')}
+    </div>
+    <details class="adv"><summary>${ic('angle')}Proxy and certificates</summary>
+      ${field('d-proxy', 'HTTPS proxy', `<input class="clr-input wide" id="d-proxy" value="${esc(x?.proxy || '')}" placeholder="http://proxy.example.com:3128">`, 'When this server reaches the internet through a proxy.')}
+      <div class="clr-form-control"><label class="clr-control-label">Extra trusted CAs</label><div class="clr-control-container"><div class="check-list" id="d-ca">${cas.length ? cas.map((c) => `<div class="clr-checkbox-wrapper"><input type="checkbox" class="clr-checkbox" id="dca-${esc(c.name)}" value="${esc(c.name)}" ${(x?.ca || []).includes(c.name) ? 'checked' : ''}><label for="dca-${esc(c.name)}">${esc(c.name)}</label></div>`).join('') : '<span class="muted">None uploaded.</span>'}</div>
+        <span class="clr-subtext">Only behind a TLS-inspecting proxy: add its CA under <a href="#/certificates">Certificates</a>.</span></div></div>
+    </details></form>`;
+}
+
+async function editDestination(x) {
+  const cas = await api('GET', '/api/ca');
+  const pending = modal({
+    title: x ? `Edit ${x.name}` : 'Add an upload destination', body: destForm(x, cas), ok: x ? 'Save and test' : 'Add and test', size: 'modal-lg',
+    onOk: async (w) => {
+      const g = (id) => $(`#${id}`, w);
+      const kind = g('d-kind').value;
+      const body = { name: g('d-name').value, kind, folder: g('d-folder').value, proxy: g('d-proxy').value.trim(), ca: $$('#d-ca input:checked', w).map((c) => c.value) };
+      if (kind === 'box') Object.assign(body, { box_client_id: g('d-cid').value.trim(), box_client_secret: g('d-sec').value, box_subject_type: g('d-stype').value, box_subject_id: g('d-sid').value.trim() });
+      else {
+        const f = g('d-key').files[0];
+        if (f) { if (f.size > 64 * 1024) throw new Error('That file is too large for a service account key'); body.google_key = await f.text(); }
+      }
+      const r = x ? await api('PUT', `/api/destinations/${x.id}`, body) : await api('POST', '/api/destinations', body);
+      return x ? x.id : r.id;
+    },
+  });
+  // the dialog is in the page now: show the fields of the chosen service
+  const form = $('#df');
+  const kindSel = $('#d-kind', form);
+  const sync = () => { const b = kindSel.value === 'box'; $$('.kb', form).forEach((n) => n.classList.toggle('hidden', !b)); $$('.kg', form).forEach((n) => n.classList.toggle('hidden', b)); };
+  kindSel.onchange = sync; sync();
+  const saved = await pending;
+  if (!saved || saved === true) return;
+  route();
+  await testDestination(saved);
+}
+
+async function testDestination(id) {
+  toast('Testing the destination…', 'info');
+  try {
+    const t = await api('POST', `/api/destinations/${id}/test`, {});
+    toast(t.message, t.ok ? 'success' : 'error');
+  } catch (e) { toast(e.message, 'error'); }
+  if (location.hash.startsWith('#/uploads')) route();
+}
+
+async function pageUploads(el) {
+  const list = await api('GET', '/api/destinations');
+  const rows = list.map((x) => `<tr><td><div class="name-cell">${ic('upload-cloud')}<span class="nm">${esc(x.name)}</span></div></td>
+    <td>${esc(x.kind_label)}</td><td class="mono small">${esc(x.folder)}</td>
+    <td class="small">${x.kind === 'box' ? `client ${esc(x.box_client_id.slice(0, 8))}… · ${x.box_subject_type === 'user' ? `user ${esc(x.box_subject_id)}` : `enterprise ${esc(x.box_subject_id)}`}` : `<span class="mono">${esc(x.google_client_email)}</span>`}${x.proxy ? `<div class="muted">via ${esc(x.proxy)}</div>` : ''}</td>
+    <td>${x.last_test ? `${statusHtml(x.last_test.ok ? 'ok' : 'failed', x.last_test.ok ? 'Works' : 'Failed')}<div class="muted small">${esc(fmtTime(x.last_test.at))}</div><div class="small clamp2 ${x.last_test.ok ? 'muted' : 'bad-text'}" title="${esc(x.last_test.message)}">${esc(x.last_test.message)}</div>` : '<span class="muted">Not tested</span>'}</td>
+    <td>${x.schedules.length ? x.schedules.map((n) => `<span class="label lbl-ic">${ic('calendar')}<span>${esc(n)}</span></span>`).join(' ') : '<span class="muted">—</span>'}</td>
+    <td class="act"><button class="btn btn-sm btn-link" data-test="${esc(x.id)}">${ic('check')}Test</button><button class="btn btn-sm btn-link" data-edit="${esc(x.id)}">${ic('pencil')}Edit</button><button class="btn btn-sm btn-link" data-del="${esc(x.id)}">${ic('trash')}Delete</button></td></tr>`).join('');
+  el.innerHTML = `${head('Uploads', 'Box and Google Drive folders that collections are uploaded to: one ZIP per vCenter, in a folder named after the collection date. Choose them on a collection, a schedule, or with Upload on the Exports page. Secrets stay on this server, readable by the service only, and are never shown again.', `<button class="btn btn-primary" id="add">${ic('plus')}Add destination</button>`)}
+    ${list.length ? `<div class="table-wrap"><table class="table table-compact dest-table"><thead><tr><th>Name</th><th>Service</th><th>Folder</th><th>Account</th><th>Last test</th><th>Schedules</th><th class="right"></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyBox('upload-cloud', 'No upload destination yet.')}
+    <div class="cards mt-20"><div class="card"><div class="card-header">Box: set up once</div><div class="card-block"><ol class="steps">
+      <li>In the Box Developer Console create a <b>Custom App</b> with <b>Server Authentication (Client Credentials Grant)</b>, application scope <i>Write all files and folders</i>.</li>
+      <li>A Box admin authorizes it: Admin Console › Integrations › Platform Apps Manager › add the app's client ID.</li>
+      <li>Here: client ID and secret (Configuration tab) and the enterprise ID. To upload as a managed user instead, the app needs <i>App + Enterprise Access</i> and <i>Generate user access tokens</i>.</li>
+      <li>Share the Box folder with the app's service account as Editor (<b>Test</b> shows its address, AutomationUser_…@boxdevedition.com) and paste the folder's link.</li></ol></div></div>
+    <div class="card"><div class="card-header">Google Drive: set up once</div><div class="card-block"><ol class="steps">
+      <li>In a Google Cloud project, enable the <b>Google Drive API</b>.</li>
+      <li>Create a <b>service account</b> (no project roles needed) and download a <b>JSON key</b>.</li>
+      <li>Add the service account's e-mail to the <b>Shared Drive</b> as Content manager or Contributor. Service accounts have no storage of their own, so a folder in someone's My Drive does not work.</li>
+      <li>Paste the link of the target folder in that Shared Drive.</li></ol></div></div></div>
+    <p class="muted small mt-10">This server needs outbound HTTPS to api.box.com and upload.box.com, or oauth2.googleapis.com and www.googleapis.com, directly or through the destination's proxy.</p>`;
+  $('#add', el).onclick = () => editDestination(null);
+  $$('[data-test]', el).forEach((b) => { b.onclick = () => testDestination(b.dataset.test); });
+  $$('[data-edit]', el).forEach((b) => { b.onclick = () => editDestination(list.find((x) => x.id === b.dataset.edit)); });
+  $$('[data-del]', el).forEach((b) => { b.onclick = async () => { const x = list.find((y) => y.id === b.dataset.del); if (await confirmBox('Delete destination', `Delete <b>${esc(x.name)}</b>? Files already uploaded stay where they are.`)) { try { await api('DELETE', `/api/destinations/${x.id}`); toast('Destination deleted'); route(); } catch (e) { toast(e.message, 'error'); } } }; });
 }
 
 // ---------------------------------------------------------------- settings

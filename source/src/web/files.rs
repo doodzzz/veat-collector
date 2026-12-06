@@ -186,10 +186,8 @@ pub fn vcenter_dirs(base: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Files of the newest export in a vCenter folder: workbook and CSV folder of the newest
-/// timestamp, plus the debug log and the last collection summary.
-pub fn latest_files(vc: &Path) -> Vec<PathBuf> {
-    // (stamp, path) of every workbook and CSV folder
+/// (stamp, path) of every workbook and CSV folder in a vCenter folder, oldest first.
+fn stamped(vc: &Path) -> Vec<(String, PathBuf)> {
     let mut items: Vec<(String, PathBuf)> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(vc) {
         for e in rd.flatten() {
@@ -199,8 +197,30 @@ pub fn latest_files(vc: &Path) -> Vec<PathBuf> {
         }
     }
     items.sort();
+    items
+}
+
+/// Stamp of the newest export in a vCenter folder.
+pub fn latest_stamp(vc: &Path) -> Option<String> {
+    stamped(vc).last().map(|x| x.0.clone())
+}
+
+/// Files of the newest export in a vCenter folder: workbook and CSV folder of the newest
+/// timestamp, plus the debug log and the last collection summary.
+pub fn latest_files(vc: &Path) -> Vec<PathBuf> {
+    match latest_stamp(vc) {
+        Some(st) => stamp_files(vc, &st),
+        None => stamp_files(vc, ""),
+    }
+}
+
+/// Files of the export with this stamp in a vCenter folder (workbook, CSV folder), plus the
+/// debug log and the collection summary.
+pub fn stamp_files(vc: &Path, stamp: &str) -> Vec<PathBuf> {
+    let items = stamped(vc);
     let mut files = Vec::new();
-    if let Some(newest) = items.last().map(|x| x.0.clone()) {
+    if !stamp.is_empty() && items.iter().any(|x| x.0 == stamp) {
+        let newest = stamp.to_string();
         let mut same: Vec<PathBuf> = items.iter().filter(|x| x.0 == newest).map(|x| x.1.clone()).collect();
         same.sort_by_key(|p| p.is_dir());
         let has_csv = items.iter().any(|x| x.1.is_dir());

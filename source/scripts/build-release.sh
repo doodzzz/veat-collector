@@ -34,7 +34,7 @@ echo "==> source with vendored crates"
 cp -r Cargo.toml Cargo.lock src web README.md VERSION CHANGELOG.md scripts packaging docs examples "$STAGE/source/"
 # Linux x86_64 only, without the crates' own test suites and benchmarks (not needed to build);
 # linux-raw-sys keeps only its x86_64 kernel bindings.
-EXCL=(--exclude-crate-path='*#tests' --exclude-crate-path='*#benches')
+EXCL=(--exclude-crate-path='*#tests' --exclude-crate-path='*#benches' --exclude-crate-path='tracing#test-macros')
 for a in aarch64 arm csky hexagon loongarch64 m68k mips mips32r6 mips64 mips64r6 powerpc powerpc64 riscv32 riscv64 s390x sparc sparc64 x32 x86; do
   EXCL+=(--exclude-crate-path="linux-raw-sys#src/$a")
 done

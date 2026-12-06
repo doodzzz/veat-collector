@@ -1,9 +1,14 @@
-# VEAT Collector 1.3.0
+# VEAT Collector 1.4.0
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
 one, an **inventory workbook in the layout VEAT imports**
 (`VEAT-Collector_export_all_<date>.xlsx`). Written in Rust; one self-contained binary for
 Photon OS (no Python, no OpenSSL, no Windows).
+
+Since 1.4.0: **uploads to Box or Google Drive** (one ZIP per vCenter collection, in a
+folder per collection date) after a collection or on demand, and **scheduled
+collections** (daily, weekly or monthly, uploads included). See *Uploads to Box or
+Google Drive* and *Schedules* below.
 
 Since 1.3.0 the workbook also holds what vCenter knows about **vSphere Supervisors and
 VPCs**: Supervisors, their workload networks, vSphere Namespaces, Supervisor Services, VM
@@ -46,14 +51,14 @@ exports/
 ## Install on Photon OS
 
 ```bash
-tar xzf veat-collector-1.3.0.tar.gz
-cd veat-collector-1.3.0
+tar xzf veat-collector-1.4.0.tar.gz
+cd veat-collector-1.4.0
 sudo ./install.sh            # verifies checksums and glibc, installs, starts the web service
 ```
 
 The installer:
 
-* puts the binary in `/opt/veat-collector/releases/1.3.0` (with a `current` link and
+* puts the binary in `/opt/veat-collector/releases/1.4.0` (with a `current` link and
   `/usr/local/bin/veat-collector`);
 * creates the service account `veat-collector` (group first, as Photon OS needs),
   `/etc/veat-collector/web.toml` (port 8443) and `/var/lib/veat-collector/` (exports and
@@ -81,12 +86,14 @@ Open `https://<server>:8443` and sign in as `admin`.
 
 | Page | What it does |
 | --- | --- |
-| **Exports** | Every vCenter folder with its last status, VM and host counts. Download any file, a folder as ZIP, or **the latest export of every vCenter in one ZIP** (newest workbook and its CSV folder, the debug log and the collection summary of each vCenter, plus the run summary). Logs and JSON can be viewed in the page. |
+| **Exports** | Every vCenter folder with its last status, VM and host counts. Download any file, a folder as ZIP, or **the latest export of every vCenter in one ZIP** (newest workbook and its CSV folder, the debug log and the collection summary of each vCenter, plus the run summary). Logs and JSON can be viewed in the page. **Upload** sends the newest collection of a vCenter, or of every vCenter in a folder, to Box or Google Drive. |
 | **New collection** | Every `collect` option: vCenter list, vCenters at a time, certificate checks and CA bundles, timeout, proxy, output folder, workbook / CSV, time zone, tags, custom attributes, vFileInfo, write-privilege override, anonymization (stable key, private map), performance and vHealth thresholds. Shows the equivalent command line. *Test connections* runs `check`. |
-| **Runs** | Live progress per vCenter (phase, VMs read), the log, stop button, result and links to the files. One collection runs at a time; a stop logs every vCenter session out and keeps no partial files. |
+| **Runs** | Live progress per vCenter (phase, VMs read, upload), the log, stop button, result, links to the files and to the uploaded ZIPs. One collection runs at a time; a stop logs every vCenter session out and keeps no partial files. |
+| **Schedules** | Collections that run by themselves: daily, weekly or monthly at a time in a chosen time zone, with every collection option and the upload destinations. Next run times, last result, run now, enable or disable. |
 | **vCenter lists** | Upload the CSV (checked with the command-line rules; errors name the line), view it with passwords masked, test, delete. Lists are stored readable by the service only and can never be downloaded. |
 | **Certificates** | VMCA root certificates the collector trusts; the web certificate (upload your own or create a new self-signed one, used at once). |
 | **Anonymization** | The key that keeps pseudonyms stable across runs (created here, or uploaded from your command-line `--anon-key-file`), and the private maps of anonymized runs (kept outside Exports, never in a ZIP). |
+| **Uploads** | Box and Google Drive destinations: add, test, edit, delete, with the one-time setup steps for each service. |
 | **Compare & layout** | Upload a reference export of the same vCenter and compare it with a collector export (`compare --values`); every sheet and column of the layout. |
 | **Settings** | Change the password; addresses, data folder, free space, sessions. |
 
@@ -108,8 +115,69 @@ certificate path and the session times; restart with `systemctl restart veat-col
 | `inputs/` | Uploaded vCenter lists (mode 0600). |
 | `ca/` | Uploaded CA certificates. |
 | `keys/anon.key`, `maps/` | Anonymization key and maps (mode 0600). |
+| `destinations.json` | Upload destinations with their secrets (mode 0600). |
 | `runs/` | Run history and logs. |
-| `web/` | Password hash, web certificate. |
+| `web/` | Password hash, web certificate, schedules. |
+
+## Uploads to Box or Google Drive
+
+Each collected vCenter goes up as **one ZIP**, named `<vCenter folder>_<collection
+stamp>.zip`, holding that collection's workbook, CSV folder, collection summary and debug
+log. It lands in a folder named after the collection date (`YYYY-MM-DD`, created when
+missing) under the destination folder. Uploading the same collection again replaces the
+file (a new version in Box, new content in Google Drive). The anonymization map never
+leaves the server.
+
+| | Box | Google Drive |
+| --- | --- | --- |
+| Sign-in | A Custom App with **Server Authentication (Client Credentials Grant)**, authorized once by a Box admin (Admin Console › Integrations › Platform Apps Manager). Uploads as the app's service account (enterprise ID), or as a managed user (user ID; the app needs *App + Enterprise Access* and *Generate user access tokens*). | A **service account** key (JSON) from a Google Cloud project with the Google Drive API enabled. |
+| Destination folder | Shared with the app's service account (AutomationUser_…@boxdevedition.com, shown by *Test*) as Editor or Uploader. | In a **Shared Drive** where the service account is Content manager or Contributor. Service accounts have no storage of their own: a folder in a personal My Drive is refused. |
+| Large files | Up to 50 MB in one request, larger ZIPs in a chunked upload session (SHA-1 checked per part and for the whole file). | Resumable upload in 8 MiB chunks; an interrupted chunk resumes where the server stopped. |
+| Network | HTTPS to `api.box.com` and `upload.box.com`. | HTTPS to `oauth2.googleapis.com` and `www.googleapis.com`. |
+
+Destinations are set up on the **Uploads** page: a name, the folder (paste its link or
+ID), the credentials, and optionally an HTTPS proxy and an extra CA bundle (for a
+TLS-inspecting proxy, from *Certificates*). *Test* signs in and checks that the folder
+exists and accepts files, and says why not. Client secrets and keys are kept in
+`/var/lib/veat-collector/destinations.json` (0600, service account only) and are never
+shown again; editing a destination keeps them unless new ones are given.
+
+Then choose destinations under *Upload* on a collection or a schedule (each vCenter is
+uploaded as soon as it is collected), or use **Upload** on the Exports page for
+collections already there. A failed upload does not fail the collection: the run ends
+*Completed with errors*, names the destination and the reason, and the files stay in
+Exports.
+
+From the command line (root, using the destinations set up on the web page):
+
+```
+veat-collector destinations                          # list them
+veat-collector destinations --test "Box archive"     # sign in and check the folder
+veat-collector collect -i list.csv -o /var/lib/veat-collector/exports --upload "Box archive"
+veat-collector upload --to "Box archive" /var/lib/veat-collector/exports              # newest of every vCenter
+veat-collector upload --to "Drive" .../vc01_443/VEAT-Collector_export_all_2026-12-06_02.00.05.xlsx  # that collection
+```
+
+`--upload` and `--to` can be repeated; `--destinations FILE` points to another
+destinations file. The exit code is 2 when an upload failed.
+
+## Schedules
+
+The **Schedules** page runs collections by themselves: **daily**, **weekly** on chosen
+days (e.g. Sunday to Thursday) or **monthly** on a day of the month (29-31 run on the
+last day of shorter months, or choose *Last day*), at a time in a chosen time zone (the
+browser's zone is suggested; daylight-saving changes are handled). Each schedule has the
+full collection form, upload destinations included, and the page shows the next three
+run times as you edit.
+
+* The web service starts scheduled collections exactly like one started from the page;
+  they appear under Runs with the schedule's name.
+* One collection runs at a time: a schedule that comes due while another collection runs
+  waits for it, up to an hour, then is recorded as skipped.
+* Runs missed while the web service is stopped are not made up later.
+* *Run now* starts a schedule at once; a disabled schedule is kept but never runs.
+* A vCenter list, CA bundle or destination that a schedule uses cannot be deleted until
+  the schedule is changed.
 
 ## The vCenter list (CSV)
 
@@ -185,10 +253,12 @@ veat-collector collect -i /etc/veat-collector/vcenters.csv -o /var/lib/veat-coll
 | `--timeout S` | 600 | Per-request timeout. |
 | `--use-env-proxy` | off | Honour `HTTPS_PROXY`/`NO_PROXY` (by default vCenters are reached directly). |
 | `--vm-batch`, `--vm-parallel` | 100, 4 | VMs per request and requests in flight per vCenter. |
+| `--upload NAME` | – | Upload each vCenter's collection (one ZIP) to this destination as soon as it is collected; repeatable. See *Uploads to Box or Google Drive*. |
+| `--destinations FILE` | `/var/lib/veat-collector/destinations.json` | Where the destinations set up on the web page are kept. |
 | `-q, --quiet` | off | Only warnings, errors and the summary on screen (the debug logs are always complete). |
 
-Exit code: `0` all vCenters collected, `2` at least one failed, `1` invalid input, `130`
-stopped. Ctrl+C (or SIGTERM) stops cleanly: requests in flight finish, every vCenter
+Exit code: `0` all vCenters collected (and uploaded), `2` at least one failed (or an
+upload failed), `1` invalid input, `130` stopped. Ctrl+C (or SIGTERM) stops cleanly: requests in flight finish, every vCenter
 session is logged out, and unfinished vCenters keep no partial files; a second Ctrl+C
 exits at once.
 

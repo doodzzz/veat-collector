@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.4.0 (2026-12-06)
+
+Uploads to Box or Google Drive, and scheduled collections.
+
+- **Uploads.** Each collected vCenter goes up as one ZIP (workbook, CSV folder, collection
+  summary and debug log of that collection) into a folder named after the collection date.
+  The anonymization map never leaves the server.
+  - Box: Custom App with server authentication (client credentials grant), as the app's
+    service account or a managed user; direct upload up to 50 MB, chunked sessions above
+    (SHA-1 per part and for the file); an existing file gets a new version.
+  - Google Drive: service account key, destination folder in a Shared Drive; resumable
+    upload in 8 MiB chunks that resumes after an interruption; an existing file is replaced.
+  - Destinations on the new **Uploads** page (test, edit, delete; optional HTTPS proxy and
+    extra CA bundle); secrets stored in `/var/lib/veat-collector/destinations.json` (0600)
+    and never shown again.
+  - On a collection or schedule (each vCenter uploaded as soon as it is collected), or
+    with **Upload** on the Exports page. Upload results with links in the run view; a failed
+    upload makes the run *Completed with errors*.
+  - Command line: `collect --upload NAME`, `upload --to NAME PATH…`, `destinations
+    [--test NAME]`. Exit code 2 when an upload failed.
+- **Schedules.** Daily, weekly (chosen days) or monthly (a day or the last day) at a time in
+  a chosen time zone, daylight saving handled. Every collection option plus uploads; next
+  three run times shown while editing; run now, enable/disable; last result per schedule.
+  A due schedule waits up to an hour for a running collection, then is skipped. Lists,
+  CA bundles and destinations in use by a schedule cannot be deleted.
+- Runs list and run view show the type (collection, connection test, upload), the schedule
+  that started a run and the uploads.
+- The run summary CSV has an `uploads` column.
+
 ## 1.3.0 (2026-12-06)
 
 Supervisors and VPCs: the workbook now also holds what vCenter knows about vSphere
