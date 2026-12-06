@@ -163,7 +163,12 @@ pub fn run(rv: &Path, ours: &Path, values: bool) -> Result<i32> {
     }
     for name in b.keys() {
         if !a.contains_key(name) {
-            println!("[{name}] only in the collector export");
+            let sv = crate::schema::ALL.iter().position(|s| s.name() == name).is_some_and(|i| i >= crate::schema::Sheet::VSupervisor.idx() && i <= crate::schema::Sheet::VIpBlock.idx());
+            if sv {
+                println!("[{name}] only in the collector export (Supervisor/VPC sheet, not a difference)");
+            } else {
+                println!("[{name}] only in the collector export");
+            }
         }
     }
     println!(

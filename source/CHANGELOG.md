@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.3.0 (2026-12-06)
+
+Supervisors and VPCs: the workbook now also holds what vCenter knows about vSphere
+Supervisors and the NSX VPCs it shows. Everything comes from vCenter's own vSphere
+Automation REST API; the collector does not sign in to any Supervisor or to NSX.
+
+- Eleven new sheets between vFileInfo and vHealth (CSV files too with `--csv`):
+  `vSupervisor`, `vSupervisorNet`, `vSupervisorService`, `vNamespace`, `vVMClass`, `vZone`,
+  `vNSXProject`, `vVPC`, `vVPCSubnet`, `vVPCProfile`, `vIPBlock`. 38 sheets in all; see
+  *Supervisors and VPCs* in the README and `docs/WORKBOOK-LAYOUT.md`.
+- Works from vSphere 7.0 (Supervisor clusters, namespaces, VM classes, Supervisor Services),
+  8.0 U1 (Supervisor summaries, topology, zones) and 9.0 (NSX projects, VPCs, subnets, VPC
+  connectivity profiles, IP blocks). An API a release lacks leaves its sheet empty; an API
+  the account may not read gives one warning.
+- `--anonymize` also replaces Supervisor addresses: API endpoints, API server addresses and
+  DNS names (`sv-<12 hex>`), control plane starting IP, gateway and floating IP. CIDRs, IP
+  ranges and IP blocks are kept. The anonymization map lists them as `supervisor-endpoint`
+  and `ip-address`.
+- vHealth: Supervisors whose configuration status is not RUNNING or whose Kubernetes status
+  is not READY, and vSphere Namespaces in ERROR.
+- Tags, Supervisor and VPC reads share one REST session per vCenter.
+- `compare` marks the Supervisor/VPC sheets as collector-only, not as differences.
+- The workbook layout no longer carries a version number anywhere (program, workbook
+  properties, web page, README, layout reference). The web page shows the sheet count.
+- Each vCenter now needs about 50 open files (90 with `--csv`); the open-file check
+  accounts for the new sheets.
+
 ## 1.2.0 (2026-12-05)
 
 The program no longer names any other inventory tool: everything it writes and shows uses
@@ -54,8 +81,8 @@ Web service.
 First release.
 
 - Collects vCenter inventory with the vSphere Web Services API (PropertyCollector bulk
-  retrieval, container views, paged `RetrievePropertiesEx`) and writes one workbook in the 4.8.2
-  layout per vCenter: 27 sheets, the layout's column order and names, custom attributes and
+  retrieval, container views, paged `RetrievePropertiesEx`) and writes one workbook per vCenter
+  in the layout VEAT imports: 27 sheets, the layout's column order and names, custom attributes and
   vSphere tags (vSphere Automation API) as dynamic columns, native cell types.
 - Up to 50 vCenters at the same time (`--parallel`), input from a CSV (fqdn, ip, username,
   password [, port]); one output directory per vCenter with the workbook, a debug log and

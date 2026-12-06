@@ -1,9 +1,7 @@
-//! Workbook layout 4.8.2 (the inventory layout VEAT imports): sheet names, order and
-//! column headers. Dynamic columns (custom attributes and vSphere tags) are inserted at
-//! their fixed places; see `headers`.
+//! Workbook layout: the inventory sheets VEAT imports, then the Supervisor and VPC sheets.
+//! Sheet names, order and column headers. Dynamic columns (custom attributes and vSphere
+//! tags) are inserted at their fixed places; see `headers`.
 
-/// Version of the workbook layout the collector writes.
-pub const LAYOUT_VERSION: &str = "4.8.2";
 /// Name written into file names, vMetaData and the workbook properties.
 pub const PRODUCT: &str = "VEAT-Collector";
 
@@ -40,11 +38,22 @@ pub enum Sheet {
     VMultiPath,
     VLicense,
     VFileInfo,
+    VSupervisor,
+    VSupervisorNet,
+    VSupervisorService,
+    VNamespace,
+    VVmClass,
+    VZone,
+    VNsxProject,
+    VVpc,
+    VVpcSubnet,
+    VVpcProfile,
+    VIpBlock,
     VHealth,
     VMetaData,
 }
 
-pub const ALL: [Sheet; 27] = [
+pub const ALL: [Sheet; 38] = [
     Sheet::VInfo,
     Sheet::VCpu,
     Sheet::VMemory,
@@ -70,6 +79,17 @@ pub const ALL: [Sheet; 27] = [
     Sheet::VMultiPath,
     Sheet::VLicense,
     Sheet::VFileInfo,
+    Sheet::VSupervisor,
+    Sheet::VSupervisorNet,
+    Sheet::VSupervisorService,
+    Sheet::VNamespace,
+    Sheet::VVmClass,
+    Sheet::VZone,
+    Sheet::VNsxProject,
+    Sheet::VVpc,
+    Sheet::VVpcSubnet,
+    Sheet::VVpcProfile,
+    Sheet::VIpBlock,
     Sheet::VHealth,
     Sheet::VMetaData,
 ];
@@ -105,6 +125,17 @@ impl Sheet {
             Sheet::VMultiPath => "vMultiPath",
             Sheet::VLicense => "vLicense",
             Sheet::VFileInfo => "vFileInfo",
+            Sheet::VSupervisor => "vSupervisor",
+            Sheet::VSupervisorNet => "vSupervisorNet",
+            Sheet::VSupervisorService => "vSupervisorService",
+            Sheet::VNamespace => "vNamespace",
+            Sheet::VVmClass => "vVMClass",
+            Sheet::VZone => "vZone",
+            Sheet::VNsxProject => "vNSXProject",
+            Sheet::VVpc => "vVPC",
+            Sheet::VVpcSubnet => "vVPCSubnet",
+            Sheet::VVpcProfile => "vVPCProfile",
+            Sheet::VIpBlock => "vIPBlock",
             Sheet::VHealth => "vHealth",
             Sheet::VMetaData => "vMetaData",
         }
@@ -398,6 +429,102 @@ pub fn headers(sheet: Sheet, d: &Dynamic) -> Vec<String> {
             "Friendly Path Name", "File Name", "File Type", "File Size in bytes", "Path", "Internal Sort Column", "VI SDK Server",
             "VI SDK UUID",
         ]),
+        Sheet::VSupervisor => {
+            let mut h = v(&[
+                "Supervisor", "Supervisor ID", "Config status", "Kubernetes status", "Kubernetes version", "Available versions",
+                "Last upgraded", "Clusters", "Datacenter", "Zones", "Size", "Network provider", "API endpoint",
+                "API server management endpoint", "API server cluster endpoint", "API server DNS names", "API servers",
+                "Control plane network", "Control plane IP mode", "Control plane starting IP", "Control plane IP count",
+                "Control plane subnet mask", "Control plane gateway", "Control plane floating IP", "Control plane DNS servers",
+                "Control plane DNS search domains", "Control plane NTP servers", "Workload DNS servers", "Workload NTP servers",
+                "Primary workload network", "Workload networks", "Service CIDR", "Pod CIDRs", "Ingress CIDRs", "Egress CIDRs",
+                "Namespace subnet prefix", "Routed mode", "Distributed switch", "NSX edge cluster", "NSX tier-0 gateway",
+                "NSX project", "VPC connectivity profile", "Default private CIDRs", "Load balancers",
+                "Control plane storage policy", "Ephemeral storage policy", "Image storage policy", "Default image registry",
+                "Content libraries", "vSphere Pods", "Supervisor Services enabled", "CPU used MHz", "CPU capacity MHz",
+                "Memory used MiB", "Memory capacity MiB", "Storage used MiB", "Storage capacity MiB", "Namespaces",
+                "Supervisor Services", "Messages",
+            ]);
+            h.extend(sdk());
+            h
+        }
+        Sheet::VSupervisorNet => {
+            let mut h = v(&[
+                "Supervisor", "Network", "Primary", "Network provider", "Port group", "IP mode", "Address ranges", "Subnet mask",
+                "Gateway", "Namespace network CIDRs", "Ingress CIDRs", "Egress CIDRs", "NSX tier-0 gateway", "Subnet prefix length",
+                "Routed mode", "Namespaces",
+            ]);
+            h.extend(sdk());
+            h
+        }
+        Sheet::VSupervisorService => {
+            let mut h = v(&[
+                "Service", "Service ID", "State", "Description", "Versions", "Supervisor", "Installed version", "Desired version",
+                "Config status",
+            ]);
+            h.extend(sdk());
+            h
+        }
+        Sheet::VNamespace => {
+            let mut h = v(&[
+                "Namespace", "Supervisor", "Clusters", "Config status", "Description", "Self-service", "Creator", "CPU used MHz",
+                "Memory used MiB", "Storage used MiB", "CPU limit MHz", "Memory limit MiB", "Storage limit MiB",
+                "Storage policies", "VM classes", "Content libraries", "Zones", "Network provider", "Networks", "VPC",
+                "VPC private CIDRs", "Default subnet size", "Access", "Messages",
+            ]);
+            h.extend(sdk());
+            h
+        }
+        Sheet::VVmClass => {
+            let mut h = v(&[
+                "VM class", "vCPUs", "Memory MiB", "CPU reservation %", "Memory reservation %", "vGPU profiles",
+                "DirectPath I/O devices", "Namespaces", "VMs", "Config status", "Description",
+            ]);
+            h.extend(sdk());
+            h
+        }
+        Sheet::VZone => {
+            let mut h = v(&["Zone", "Description", "Clusters", "Supervisors", "Namespaces"]);
+            h.extend(sdk());
+            h
+        }
+        Sheet::VNsxProject => {
+            let mut h = v(&[
+                "Project", "Project ID", "Default", "Description", "NSX path", "External ID", "Gateways", "Edge clusters",
+                "External IP blocks", "VPC connectivity profiles", "VPCs",
+            ]);
+            h.extend(sdk());
+            h
+        }
+        Sheet::VVpc => {
+            let mut h = v(&[
+                "VPC", "VPC ID", "Project", "NSX path", "External ID", "VPC connectivity profile", "Private CIDRs", "Subnets",
+                "Namespaces",
+            ]);
+            h.extend(sdk());
+            h
+        }
+        Sheet::VVpcSubnet => {
+            let mut h = v(&["Subnet", "Subnet ID", "External ID", "VPC", "VPC ID", "Project"]);
+            h.extend(sdk());
+            h
+        }
+        Sheet::VVpcProfile => {
+            let mut h = v(&[
+                "Profile", "Profile ID", "Project", "Default", "Description", "NSX path", "Transit gateway", "Network stack",
+                "External IP blocks", "Private TGW IP blocks",
+            ]);
+            h.extend(sdk());
+            h
+        }
+        Sheet::VIpBlock => {
+            let mut h = v(&[
+                "IP block", "Project", "Kind", "NSX path", "CIDRs", "Ranges", "Used IPs", "Available IPs", "Available ranges",
+                "VPC connectivity profiles",
+            ]);
+            h.extend(sdk());
+            h
+        }
         Sheet::VHealth => v(&["Name", "Message", "Message type", "VI SDK Server", "VI SDK UUID"]),
         Sheet::VMetaData => v(&["VEAT-Collector major version", "VEAT-Collector version", "xlsx creation datetime", "Server"]),
     }

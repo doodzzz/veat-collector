@@ -202,7 +202,7 @@ async fn meta(State(app): State<S>) -> Json<Value> {
     zones.sort();
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "layout": schema::LAYOUT_VERSION,
+        "sheets": schema::ALL.len(),
         "hostname": config::hostname(),
         "server_zone": server_zone(),
         "server_offset": chrono::Local::now().format("%:z").to_string(),
@@ -672,7 +672,7 @@ async fn layout() -> Json<Value> {
         dvpg_tags: ph("<tag categories>"),
     };
     let sheets: Vec<Value> = schema::ALL.iter().map(|s| json!({"sheet": s.name(), "columns": schema::headers(*s, &d)})).collect();
-    Json(json!({"layout": schema::LAYOUT_VERSION, "product": schema::PRODUCT, "sheets": sheets}))
+    Json(json!({"product": schema::PRODUCT, "sheets": sheets}))
 }
 
 // ------------------------------------------------------------------ web certificate

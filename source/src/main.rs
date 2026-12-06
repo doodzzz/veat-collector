@@ -14,11 +14,13 @@ mod inv;
 mod invrows;
 mod log;
 mod privileges;
+mod rest;
 mod schema;
 mod tags;
 mod util;
 mod vim;
 mod vmrows;
+mod wcp;
 mod web;
 mod writer;
 mod xml;
@@ -30,7 +32,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Parser)]
-#[command(name = "veat-collector", version, about = "VEAT-Collector: collects vCenter inventory into export workbooks (layout 4.8.2) for VEAT", long_about = None)]
+#[command(name = "veat-collector", version, about = "VEAT-Collector: collects vCenter inventory, Supervisors and VPCs into export workbooks for VEAT", long_about = None)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -110,7 +112,7 @@ struct CollectArgs {
     parallel: usize,
     #[command(flatten)]
     tls: TlsArgs,
-    /// Anonymize VM names, VM IPs, ESX host names and ESX IPs
+    /// Anonymize VM names, VM IPs, ESX host names, ESX IPs and Supervisor addresses
     #[arg(long)]
     anonymize: bool,
     /// Key file for anonymization: the same key gives the same pseudonyms across runs and vCenters
@@ -169,9 +171,9 @@ struct CollectArgs {
     events: bool,
 }
 
-/// Raises the soft open-file limit to the hard limit: every vCenter needs about 30 files at
-/// once (27 worksheet temp files, the log, sockets), 57 with CSV files, and shells often start
-/// with a soft limit of 1024.
+/// Raises the soft open-file limit to the hard limit: every vCenter needs about 50 files at
+/// once (one temporary file per worksheet, the log, sockets), twice that with CSV files, and
+/// shells often start with a soft limit of 1024.
 fn raise_nofile() -> u64 {
     #[cfg(unix)]
     unsafe {
@@ -237,7 +239,7 @@ async fn real_main(cli: Cli) -> Result<i32> {
                 dvs_tags: vec!["<tag categories>".into()],
                 dvpg_tags: vec!["<tag categories>".into()],
             };
-            println!("{} workbook layout {} ({} sheets)\n", schema::PRODUCT, schema::LAYOUT_VERSION, schema::ALL.len());
+            println!("{} workbook layout ({} sheets)\n", schema::PRODUCT, schema::ALL.len());
             for s in schema::ALL {
                 let h = schema::headers(s, &d);
                 println!("{} ({} columns): {}\n", s.name(), h.len(), h.join(" | "));
@@ -291,7 +293,8 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         bail!("--parallel must be between 1 and 50");
     }
     // Stay within the open-file limit instead of failing half-way.
-    let per_vc: u64 = 40 + if a.csv { 27 } else { 0 } + if a.get_file_info { 8 } else { 0 };
+    let sheets = schema::ALL.len() as u64;
+    let per_vc: u64 = sheets + 13 + if a.csv { sheets } else { 0 } + if a.get_file_info { 8 } else { 0 };
     let limit = NOFILE.load(std::sync::atomic::Ordering::Relaxed);
     let fit = (limit.saturating_sub(64) / per_vc).max(1) as usize;
     let parallel = if a.parallel.min(targets.len()) > fit {

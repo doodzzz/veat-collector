@@ -1,4 +1,4 @@
-//! Anonymization of VM names, VM IPs, ESX host names and ESX IPs.
+//! Anonymization of VM names, VM IPs, ESX host names, ESX IPs and Supervisor addresses.
 //!
 //! * Names become stable pseudonyms (`vm-<12 hex>`, `esx-<12 hex>`) derived with
 //!   HMAC-SHA256 under a secret key, so the same name maps to the same pseudonym
@@ -120,6 +120,46 @@ impl Anon {
         })
     }
 
+    /// A Supervisor address: an IP (optionally with :port, [v6]:port or a URL scheme)
+    /// is mapped like any address; a DNS name becomes `sv-<12 hex>`. The port and
+    /// scheme are kept.
+    pub fn endpoint(&self, s: &str) -> String {
+        let t = s.trim();
+        if t.is_empty() {
+            return s.to_string();
+        }
+        let (scheme, rest) = match t.find("://") {
+            Some(i) => (&t[..i + 3], &t[i + 3..]),
+            None => ("", t),
+        };
+        let (hostport, path) = match rest.find('/') {
+            Some(i) if scheme.is_empty() && rest[i..].trim_start_matches('/').chars().all(|c| c.is_ascii_digit()) => (rest, ""),
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, ""),
+        };
+        if hostport.parse::<IpAddr>().is_ok() || hostport.contains('/') {
+            return format!("{scheme}{}{path}", self.ip(hostport));
+        }
+        let (host, port) = if let Some(h) = hostport.strip_prefix('[') {
+            match h.find(']') {
+                Some(i) => (&h[..i], &h[i + 1..]),
+                None => (hostport, ""),
+            }
+        } else {
+            match hostport.rfind(':') {
+                Some(i) if hostport[i + 1..].chars().all(|c| c.is_ascii_digit()) => (&hostport[..i], &hostport[i..]),
+                _ => (hostport, ""),
+            }
+        };
+        let mapped = if host.parse::<IpAddr>().is_ok() {
+            let m = self.ip(host);
+            if hostport.starts_with('[') { format!("[{m}]") } else { m }
+        } else {
+            self.memo(5, host, || format!("sv-{}", self.token("supervisor", &host.to_lowercase())))
+        };
+        format!("{scheme}{mapped}{port}{path}")
+    }
+
     /// A list of addresses as the layout writes them ("a, b" / "a,b" / "a b").
     #[allow(dead_code)]
     pub fn ip_list(&self, s: &str) -> String {
@@ -226,6 +266,7 @@ impl Anon {
                     1 => "vm-name",
                     2 => "esx-host",
                     3 => "vm-dns-name",
+                    5 => "supervisor-endpoint",
                     _ => "ip-address",
                 };
                 (kind.to_string(), k.clone(), v.clone())
@@ -271,6 +312,20 @@ mod tests {
         assert_eq!(a.ip("169.254.1.1"), "169.254.1.1");
         assert_eq!(a.ip("10.1.2.3"), x);
         assert_eq!(a.ip("10.0.0.0/8").split('/').nth(1), Some("8"));
+    }
+    #[test]
+    fn supervisor_endpoints() {
+        let a = Anon::new(b"k", false);
+        let ip = a.ip("192.168.10.20");
+        assert_eq!(a.endpoint("192.168.10.20"), ip);
+        assert_eq!(a.endpoint("192.168.10.20:6443"), format!("{ip}:6443"));
+        assert_eq!(a.endpoint("https://192.168.10.20:443/"), format!("https://{ip}:443/"));
+        let v6 = a.ip("fd00::5");
+        assert_eq!(a.endpoint("[fd00::5]:443"), format!("[{v6}]:443"));
+        let n = a.endpoint("wcp.corp.local");
+        assert!(n.starts_with("sv-") && !n.contains("corp"));
+        assert_eq!(a.endpoint("https://WCP.corp.local:6443"), format!("https://{n}:6443"));
+        assert_eq!(a.endpoint(""), "");
     }
     #[test]
     fn names_stable_and_suffix_kept() {

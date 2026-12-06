@@ -1,8 +1,8 @@
-# VEAT-Collector workbook layout (4.8.2)
+# VEAT-Collector workbook layout
 
 Generated from `veat-collector layout`. `<custom attributes>` and `<tag categories>` expand to one column per custom attribute / tag category present in the vCenter (none when excluded or absent). Sheets appear in this order; the file is named `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet in `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS_csv/`). Header row bold, frozen header row and first column, auto-filter on every sheet; numbers, booleans and dates are native cells (dates formatted `yyyy/mm/dd hh:mm:ss`).
 
-This is the 4.8.2 inventory layout that VEAT imports: sheet names, column names, order, units and value conventions are fixed so that VEAT reads the workbook without changes.
+The inventory sheets (vInfo to vFileInfo, vHealth and vMetaData) are the layout VEAT imports: sheet names, column names, order, units and value conventions are fixed so that VEAT reads the workbook without changes. The Supervisor and VPC sheets (vSupervisor to vIPBlock, since 1.3.0) come from vCenter's vSphere Automation REST API; they are empty when the vCenter has no Supervisor or NSX VPCs, or is too old for the API (see each sheet). Importers that do not know them skip them.
 
 ## vInfo
 
@@ -148,14 +148,80 @@ Needs `Global.Licenses`; empty with the Read-only role.
 
 Only with `--get-file-info` (needs `Datastore.Browse`). `Friendly Path Name` = `Path` = `[ds] folder/`, `Internal Sort Column` = path + file name, `File Type` = the vSphere FileInfo subclass.
 
+## vSupervisor
+
+62 columns: `Supervisor` · `Supervisor ID` · `Config status` · `Kubernetes status` · `Kubernetes version` · `Available versions` · `Last upgraded` · `Clusters` · `Datacenter` · `Zones` · `Size` · `Network provider` · `API endpoint` · `API server management endpoint` · `API server cluster endpoint` · `API server DNS names` · `API servers` · `Control plane network` · `Control plane IP mode` · `Control plane starting IP` · `Control plane IP count` · `Control plane subnet mask` · `Control plane gateway` · `Control plane floating IP` · `Control plane DNS servers` · `Control plane DNS search domains` · `Control plane NTP servers` · `Workload DNS servers` · `Workload NTP servers` · `Primary workload network` · `Workload networks` · `Service CIDR` · `Pod CIDRs` · `Ingress CIDRs` · `Egress CIDRs` · `Namespace subnet prefix` · `Routed mode` · `Distributed switch` · `NSX edge cluster` · `NSX tier-0 gateway` · `NSX project` · `VPC connectivity profile` · `Default private CIDRs` · `Load balancers` · `Control plane storage policy` · `Ephemeral storage policy` · `Image storage policy` · `Default image registry` · `Content libraries` · `vSphere Pods` · `Supervisor Services enabled` · `CPU used MHz` · `CPU capacity MHz` · `Memory used MiB` · `Memory capacity MiB` · `Storage used MiB` · `Storage capacity MiB` · `Namespaces` · `Supervisor Services` · `Messages` · `VI SDK Server` · `VI SDK UUID`
+
+One row per Supervisor, sorted by name. vSphere 8.0 U1 and later list Supervisors (`supervisors/summaries`, with `topology` for the zones and clusters); on 7.0 each enabled cluster is a Supervisor and `Supervisor ID` is the cluster id. The configuration columns come from the Supervisor's (first) cluster (`namespace-management/clusters/{cluster}`), the version columns from `software/clusters/{cluster}`. Statistics are MHz and MiB as vCenter reports them. `API endpoint` is the 9.1 summary's endpoint. Lists are comma-separated; CIDRs are `address/prefix`, address ranges `first-last`. `Load balancers`: id, provider, virtual IP ranges and servers. `Supervisor Services`: installed services with their current version. `Messages`: Supervisor messages and conditions that are not met. With `--anonymize` the API endpoints, API server addresses and DNS names, control plane starting IP, gateway and floating IP are pseudonymized; CIDRs and ranges are not.
+
+## vSupervisorNet
+
+18 columns: `Supervisor` · `Network` · `Primary` · `Network provider` · `Port group` · `IP mode` · `Address ranges` · `Subnet mask` · `Gateway` · `Namespace network CIDRs` · `Ingress CIDRs` · `Egress CIDRs` · `NSX tier-0 gateway` · `Subnet prefix length` · `Routed mode` · `Namespaces` · `VI SDK Server` · `VI SDK UUID`
+
+One row per workload network of a Supervisor (the primary network first): from the cluster configuration, or from `clusters/{cluster}/networks`.
+
+## vSupervisorService
+
+11 columns: `Service` · `Service ID` · `State` · `Description` · `Versions` · `Supervisor` · `Installed version` · `Desired version` · `Config status` · `VI SDK Server` · `VI SDK UUID`
+
+One row per Supervisor Service and Supervisor it is installed on (from `supervisors/{id}/supervisor-services`, or `clusters/{cluster}/supervisor-services` before 8.0 U1); a registered service installed nowhere has one row with an empty `Supervisor`. `Versions` lists the registered versions.
+
+## vNamespace
+
+26 columns: `Namespace` · `Supervisor` · `Clusters` · `Config status` · `Description` · `Self-service` · `Creator` · `CPU used MHz` · `Memory used MiB` · `Storage used MiB` · `CPU limit MHz` · `Memory limit MiB` · `Storage limit MiB` · `Storage policies` · `VM classes` · `Content libraries` · `Zones` · `Network provider` · `Networks` · `VPC` · `VPC private CIDRs` · `Default subnet size` · `Access` · `Messages` · `VI SDK Server` · `VI SDK UUID`
+
+One row per vSphere Namespace (`namespaces/instances/v2` on 8.0 U1 and later, `namespaces/instances` before). Limits are the namespace's resource quotas (empty = no limit). `Storage policies`: policy name and its limit. `Access`: subject@domain (role). `VPC` and `VPC private CIDRs` for namespaces on NSX VPC networking.
+
+## vVMClass
+
+13 columns: `VM class` · `vCPUs` · `Memory MiB` · `CPU reservation %` · `Memory reservation %` · `vGPU profiles` · `DirectPath I/O devices` · `Namespaces` · `VMs` · `Config status` · `Description` · `VI SDK Server` · `VI SDK UUID`
+
+One row per VM class. Reservations in %. `DirectPath I/O devices`: custom label, or vendor:device id. `VMs` counts the VMs using the class.
+
+## vZone
+
+7 columns: `Zone` · `Description` · `Clusters` · `Supervisors` · `Namespaces` · `VI SDK Server` · `VI SDK UUID`
+
+One row per vSphere Zone (8.0 U1 and later): clusters from the zone's cluster associations, Supervisors from their topology, namespaces from their zones.
+
+## vNSXProject
+
+13 columns: `Project` · `Project ID` · `Default` · `Description` · `NSX path` · `External ID` · `Gateways` · `Edge clusters` · `External IP blocks` · `VPC connectivity profiles` · `VPCs` · `VI SDK Server` · `VI SDK UUID`
+
+vSphere 9.0 and later. The NSX projects vCenter shows, merged from the Supervisor networking view (`namespace-management/networks/nsx/projects`) and vCenter's network view (`vcenter/network/projects`, giving `External ID`). `External IP blocks`: name (CIDRs).
+
+## vVPC
+
+11 columns: `VPC` · `VPC ID` · `Project` · `NSX path` · `External ID` · `VPC connectivity profile` · `Private CIDRs` · `Subnets` · `Namespaces` · `VI SDK Server` · `VI SDK UUID`
+
+One row per VPC per project, from the same two views. `Private CIDRs` as NSX reports them. `Namespaces` lists the vSphere Namespaces using the VPC.
+
+## vVPCSubnet
+
+8 columns: `Subnet` · `Subnet ID` · `External ID` · `VPC` · `VPC ID` · `Project` · `VI SDK Server` · `VI SDK UUID`
+
+One row per VPC subnet that vCenter shows (`vcenter/network/projects/{project}/vpcs/{vpc}/subnets`): ids, names and the NSX path in `External ID`.
+
+## vVPCProfile
+
+12 columns: `Profile` · `Profile ID` · `Project` · `Default` · `Description` · `NSX path` · `Transit gateway` · `Network stack` · `External IP blocks` · `Private TGW IP blocks` · `VI SDK Server` · `VI SDK UUID`
+
+One row per VPC connectivity profile. `Transit gateway` is the NSX path of the profile's transit gateway, `Network stack` its type (centralized or distributed). IP blocks as name (CIDRs).
+
+## vIPBlock
+
+12 columns: `IP block` · `Project` · `Kind` · `NSX path` · `CIDRs` · `Ranges` · `Used IPs` · `Available IPs` · `Available ranges` · `VPC connectivity profiles` · `VI SDK Server` · `VI SDK UUID`
+
+One row per IP block per project and kind: the project's external IPv4 blocks and the external and private transit gateway blocks of its VPC connectivity profiles. `Ranges` and `Available ranges` as `first-last`. Used and available IP counts as NSX reports them.
+
 ## vHealth
 
 5 columns: `Name` · `Message` · `Message type` · `VI SDK Server` · `VI SDK UUID`
 
-Computed by the collector from 24 health checks (snapshots, CD-ROM/floppy connected, VMware Tools, guest disk and datastore free space, vCPUs per core, VMs per datastore, inconsistent folder names, consolidation, multipath state, NTP, SSH/ESXi shell, VM/host/cluster configuration issues, performance tips, certificate expiry, zombie files with --get-file-info). Thresholds are options (`--health-*`). Message wording may differ in detail from other tools that produce this layout.
+Computed by the collector from 27 health checks (snapshots, CD-ROM/floppy connected, VMware Tools, guest disk and datastore free space, vCPUs per core, VMs per datastore, inconsistent folder names, consolidation, multipath state, NTP, SSH/ESXi shell, VM/host/cluster configuration issues, performance tips, certificate expiry, zombie files with --get-file-info, Supervisors not RUNNING or not READY, vSphere Namespaces in ERROR). Thresholds are options (`--health-*`). Message wording may differ in detail from other tools that produce this layout.
 
 ## vMetaData
 
 4 columns: `VEAT-Collector major version` · `VEAT-Collector version` · `xlsx creation datetime` · `Server`
 
-The collector's version (e.g. `1.2` / `1.2.0`), the creation time and the server name. The workbook properties record VEAT-Collector as the author.
+The collector's version (e.g. `1.3` / `1.3.0`), the creation time and the server name. The workbook properties record VEAT-Collector as the author.

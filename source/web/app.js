@@ -154,7 +154,7 @@ function showLogin(reason) {
       <button class="btn btn-primary" type="submit">Sign in</button>
       <div class="err" role="alert">${reason && reason !== 'sign in required' ? `${ic('error-standard')}<span>${esc(reason)}</span>` : ''}</div>
     </form>
-    <div class="art"><div class="big"><b>Collect once, analyse in VEAT.</b> Read-only collection from up to 50 vCenters at a time, exported as the 27-sheet workbook VEAT imports, with optional anonymization of VM and ESX names and addresses.</div></div>
+    <div class="art"><div class="big"><b>Collect once, analyse in VEAT.</b> Read-only collection from up to 50 vCenters at a time, exported as the workbook VEAT imports, Supervisors and VPCs included, with optional anonymization of VM, ESX and Supervisor names and addresses.</div></div>
   </div>`;
   const f = $('.login-page form');
   $('#lp').focus();
@@ -206,7 +206,7 @@ function shell(locked) {
     </header>
     <div class="content-container">
       ${locked ? '' : `<nav class="clr-vertical-nav v-nav" aria-label="Main"><div class="nav-content">${NAV.map((n) => n.length === 1 ? `<div class="nav-section">${esc(n[0])}</div>` : `<a class="nav-link" href="${n[0]}">${ic(n[1])}<span class="nav-text">${esc(n[2])}</span></a>`).join('')}
-        <div class="nav-foot">Workbook layout ${esc(m.layout || '')}<br>Data: ${esc(m.data_dir || '')}</div></div></nav>`}
+        <div class="nav-foot">Workbook: ${esc(m.sheets || '')} sheets<br>Data: ${esc(m.data_dir || '')}</div></div></nav>`}
       <main class="content-area" id="page" tabindex="-1"></main>
     </div>
   </div>`;
@@ -593,7 +593,7 @@ async function pageCollect(el) {
       </div>
       <div class="fieldset"><h3>${ic('xls-file')}Output</h3>
         ${field('o-output', 'Output folder', `<input class="clr-input" id="o-output" placeholder="(Exports, the top folder)" value="${esc(d.output)}">`, 'Optional sub-folder of Exports, e.g. <span class="mono">2026-Q4</span>. Letters, digits, . - _')}
-        ${toggle('o-xlsx', 'Workbook (.xlsx)', d.xlsx, 'VEAT-Collector_export_all_&lt;date&gt;.xlsx, 27 sheets.')}
+        ${toggle('o-xlsx', 'Workbook (.xlsx)', d.xlsx, `VEAT-Collector_export_all_&lt;date&gt;.xlsx, ${esc(m.sheets || '')} sheets.`)}
         ${toggle('o-csv', 'CSV files', d.csv, 'One CSV file per sheet, in a folder named after the workbook of the same run.')}
         ${field('o-tz', 'Time zone for timestamps', tzOptions(m, d.timezone), 'Timestamps and file names use this time zone; Photon OS servers usually run in UTC.')}
       </div>
@@ -603,7 +603,7 @@ async function pageCollect(el) {
         ${toggle('o-fileinfo', 'Datastore files (vFileInfo)', d.get_file_info, 'Browses every datastore (--get-file-info). Slow on large estates; needs Datastore.Browse.')}
         ${toggle('o-write', 'Continue with write privileges', d.allow_write_privileges, '<b>Leave off.</b> On lets the collection run with an account that is not read-only.')}
       </div>
-      <div class="fieldset"><h3>${ic('shield-check')}Anonymization</h3><p class="hint">Replaces VM names, VM IP addresses, ESX host names and ESX IP addresses with pseudonyms in every file.</p>
+      <div class="fieldset"><h3>${ic('shield-check')}Anonymization</h3><p class="hint">Replaces VM names, VM IP addresses, ESX host names, ESX IP addresses and Supervisor addresses (API endpoints, control plane IPs) with pseudonyms in every file. Network CIDRs and IP ranges stay as they are.</p>
         ${toggle('o-anon', 'Anonymize', d.anonymize)}
         <div id="anon-opts">${toggle('o-stable', 'Same pseudonyms every run', d.anon_stable_key, 'Uses the key under Anonymization, so a VM keeps its pseudonym across runs and vCenters.')}
         ${toggle('o-map', 'Keep a private map', d.anon_map, 'Original ↔ pseudonym table, stored on the server only (never in Exports).')}</div>
@@ -788,7 +788,7 @@ async function pageCerts(el) {
 // ---------------------------------------------------------------- anonymization
 async function pageAnon(el) {
   const a = await api('GET', '/api/anon');
-  el.innerHTML = `${head('Anonymization', 'VM names, VM IP addresses, ESX host names and ESX IP addresses can be replaced with pseudonyms (vm-…, esx-…, prefix-preserving IP addresses).')}
+  el.innerHTML = `${head('Anonymization', 'VM names, VM IP addresses, ESX host names, ESX IP addresses and Supervisor addresses can be replaced with pseudonyms (vm-…, esx-…, sv-…, prefix-preserving IP addresses).')}
     <div class="cards"><div class="card"><div class="card-header">${ic('key')}Pseudonym key</div><div class="card-block">
       ${a.key.exists ? `<div class="kv"><div class="k">Status</div><div class="v">${statusHtml('ok', 'In use')}</div><div class="k">Created</div><div class="v">${fmtTime(a.key.created)}</div><div class="k">Fingerprint</div><div class="v mono">${esc(a.key.fingerprint)}</div></div>`
         : '<p class="muted">No key yet. It is created at the first anonymized collection that keeps the same pseudonyms.</p>'}
@@ -824,7 +824,7 @@ async function pageTools(el) {
   const t = $('#tab', el);
   if (tab === 'layout') {
     const l = await api('GET', '/api/layout');
-    t.innerHTML = `<p class="muted">Workbook layout ${esc(l.layout)}: ${l.sheets.length} sheets in this order. Custom attributes and tag categories become extra columns at fixed places.</p>
+    t.innerHTML = `<p class="muted">The workbook has ${l.sheets.length} sheets in this order. Custom attributes and tag categories become extra columns at fixed places.</p>
       ${l.sheets.map((s) => `<details class="sheet"><summary>${ic('angle')}<span>${esc(s.sheet)}</span><span class="muted small">${s.columns.length} columns</span></summary><div class="cols">${s.columns.map((c) => `<span class="label">${esc(c)}</span>`).join('')}</div></details>`).join('')}`;
     return;
   }

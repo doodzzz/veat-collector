@@ -1,4 +1,4 @@
-//! vHealth rows: derived by the collector (24 possible health check messages, layout 4.8.2).
+//! vHealth rows: health check messages derived by the collector.
 
 #[derive(Clone, Debug)]
 pub struct Thresholds {

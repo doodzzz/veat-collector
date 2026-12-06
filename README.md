@@ -1,9 +1,14 @@
-# VEAT Collector 1.2.0
+# VEAT Collector 1.3.0
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
-one, an **inventory workbook in the 27-sheet layout VEAT imports** (layout version 4.8.2,
-`VEAT-Collector_export_all_<date>.xlsx`). Written in Rust; one self-contained binary for
+one, an **inventory workbook in the layout VEAT imports**
+(`VEAT-Collector_export_all_<date>.xlsx`). Written in Rust; one self-contained binary for
 Photon OS (no Python, no OpenSSL, no Windows).
+
+Since 1.3.0 the workbook also holds what vCenter knows about **vSphere Supervisors and
+VPCs**: Supervisors, their workload networks, vSphere Namespaces, Supervisor Services, VM
+classes, zones, and the NSX projects, VPCs, subnets, VPC connectivity profiles and IP
+blocks vCenter shows. See *Supervisors and VPCs* below.
 
 Since 1.1.0: a **web service** (HTTPS, administrator login, VCF Operations look) to
 browse and download the collected files, one by one or the latest export of every
@@ -41,14 +46,14 @@ exports/
 ## Install on Photon OS
 
 ```bash
-tar xzf veat-collector-1.2.0.tar.gz
-cd veat-collector-1.2.0
+tar xzf veat-collector-1.3.0.tar.gz
+cd veat-collector-1.3.0
 sudo ./install.sh            # verifies checksums and glibc, installs, starts the web service
 ```
 
 The installer:
 
-* puts the binary in `/opt/veat-collector/releases/1.2.0` (with a `current` link and
+* puts the binary in `/opt/veat-collector/releases/1.3.0` (with a `current` link and
   `/usr/local/bin/veat-collector`);
 * creates the service account `veat-collector` (group first, as Photon OS needs),
   `/etc/veat-collector/web.toml` (port 8443) and `/var/lib/veat-collector/` (exports and
@@ -149,6 +154,9 @@ folder (`AuthorizationManager.FetchUserPrivilegeOnEntities`):
   tolerated: they only *read* (the first two fill vLicense and vFileInfo).
 * no `System.Read` on the root → warning: the export would be incomplete.
 
+The Supervisor and VPC sheets need nothing more: the vCenter APIs behind them ask for
+`System.Read`, which the Read-only role includes.
+
 With the Read-only role, **vLicense** and *Assigned License(s)* stay empty
 (they need `Global.Licenses`) and **vFileInfo** stays empty (it needs `Datastore.Browse`
 and `--get-file-info`).
@@ -190,7 +198,7 @@ Everything is read with the vSphere PropertyCollector in bulk (container views, 
 `RetrievePropertiesEx`), not object by object: a 1,250-VM simulated vCenter took 36 SOAP calls in total.
 VMs are fetched in batches with several requests in flight and streamed straight into
 the workbook in name order, so memory stays flat however large the vCenter is. Each vCenter
-being collected needs about 40 open files (70 with `--csv`): the collector raises its
+being collected needs about 50 open files (90 with `--csv`): the collector raises its
 open-file limit to the system maximum and, if that is still too low for `--parallel`,
 collects fewer vCenters at a time and says so.
 Measured against the vSphere API simulator (vcsim): 1,250 VMs collected and written in
@@ -217,6 +225,38 @@ in plain words, for example:
 For support, `VEAT_COLLECTOR_TRACE=1 veat-collector collect …` also writes the raw SOAP
 responses (never the requests, which carry the password) into the debug log.
 
+## Supervisors and VPCs
+
+The collector reads these from **vCenter's own vSphere Automation REST API**, in the same
+REST session as the tags and alongside the inventory. It never signs in to a Supervisor
+or to NSX, and nothing is changed.
+
+| Sheet | One row per | From |
+| --- | --- | --- |
+| `vSupervisor` | Supervisor | Status, Kubernetes version and available upgrades, clusters, datacenter, zones, size, network provider, API endpoints and API servers, control plane network (mode, starting IP, count, mask, gateway, floating IP), DNS/NTP, workload networks, service/pod/ingress/egress CIDRs, NSX edge cluster and tier-0, NSX project, VPC connectivity profile and default private CIDRs, load balancers, storage policies, image registry, content libraries, vSphere Pods, CPU/memory/storage used and capacity, namespace count, installed Supervisor Services, messages and unmet conditions |
+| `vSupervisorNet` | workload network of a Supervisor | Primary or not, provider, port group, IP mode, address ranges, mask, gateway, NSX namespace/ingress/egress CIDRs, namespaces using it |
+| `vSupervisorService` | Supervisor Service and Supervisor it is installed on | State, description, registered versions, installed and desired version, configuration status (services installed nowhere get one row with no Supervisor) |
+| `vNamespace` | vSphere Namespace | Supervisor, clusters, status, description, self-service and creator, CPU/memory/storage used and limits, storage policies with limits, VM classes, content libraries, zones, networks or VPC with private CIDRs, permissions, messages |
+| `vVMClass` | VM class | vCPUs, memory, CPU/memory reservation, vGPU profiles, DirectPath I/O devices, namespaces, VM count |
+| `vZone` | vSphere Zone | Description, clusters, Supervisors, namespaces |
+| `vNSXProject` | NSX project | Default or not, NSX path, tier-0/gateways, edge clusters, external IP blocks, VPC connectivity profiles, VPC count |
+| `vVPC` | VPC | Project, NSX path, VPC connectivity profile, private CIDRs, subnet count, namespaces using it |
+| `vVPCSubnet` | VPC subnet | Subnet, VPC and project with their ids and NSX paths |
+| `vVPCProfile` | VPC connectivity profile | Project, default or not, transit gateway and its network stack (centralized or distributed), external and private transit gateway IP blocks |
+| `vIPBlock` | IP block of a project or profile | Kind (external or private TGW), CIDRs, ranges, used and available IPs, available ranges, profiles using it |
+
+* Which APIs exist depends on the vCenter release: Supervisor clusters, namespaces, VM
+  classes and Supervisor Services from vSphere 7.0 (Services 7.0 U3), Supervisor
+  summaries, topology and zones from 8.0 U1, NSX projects, VPCs and connectivity profiles
+  from 9.0. Older releases simply leave those sheets empty, and so does a vCenter without
+  Supervisors or NSX VPCs.
+* An API the account may not read gives one warning (`ok-with-warnings`) naming what is
+  missing; the rest of the export is unaffected.
+* Storage policies, content libraries, port groups, distributed switches and clusters
+  are shown by name, not by id.
+* vHealth gains three checks: a Supervisor whose configuration status is not *RUNNING*,
+  a Supervisor whose Kubernetes status is not *READY*, and a vSphere Namespace in *ERROR*.
+
 ## Anonymization
 
 `--anonymize` replaces, consistently in every sheet:
@@ -227,6 +267,7 @@ responses (never the requests, which carry the password) into the debug log.
 | VM IP addresses | prefix-preserving pseudo addresses | `Primary IP Address`, vNetwork IPv4/IPv6 |
 | ESX host names | `esx-<12 hex>` (an IP used as a name is mapped like an IP) | every Host column, standalone-host names in resource pool paths, datastore host lists, dvSwitch members, vMultiPath, vHealth |
 | ESX IP addresses | prefix-preserving pseudo addresses | vSC_VMK IP, IPv6 and gateways |
+| Supervisor addresses | prefix-preserving pseudo addresses; a DNS name becomes `sv-<12 hex>` (ports and `https://` are kept) | vSupervisor API endpoint, API server management and cluster endpoints, API server DNS names, API servers, control plane starting IP, gateway and floating IP |
 
 * Names are HMAC-SHA256 pseudonyms; addresses use Crypto-PAn (AES): two addresses that
   share a subnet still share it afterwards, duplicates stay duplicates, and loopback,
@@ -240,21 +281,24 @@ responses (never the requests, which carry the password) into the debug log.
   the exports.
 * Not changed (not requested): cluster, datacenter, datastore, port group and folder
   names, annotations and custom attribute values, the vCenter name, DNS/NTP server
-  addresses on vHost. VEAT's VMware-appliance detection by VM name falls back to the
+  addresses on vHost and vSupervisor, Supervisor and namespace names, and every network
+  CIDR, IP range and IP block on the Supervisor and VPC sheets (workload network
+  gateways, load balancer addresses, VPC private CIDRs, IP blocks). VEAT's VMware-appliance detection by VM name falls back to the
   guest OS when names are anonymized.
 
 ## Workbook layout — what is reproduced, and how to confirm it
 
-The workbook follows the **4.8.2** inventory layout that VEAT imports: the same 27 sheets
-in the same order, the same column headers in the same order, custom attributes and tag
+The workbook follows the inventory layout VEAT imports: the same inventory sheets in the
+same order, the same column headers in the same order, custom attributes and tag
 categories as extra columns in their expected places, native number/date/boolean cells,
 the expected units (MiB, MHz, integer MiB and %) and value conventions (resource-pool and
 folder paths, `vmx-<n>` written as a number, `Anti Affinity`, `-1` for unlimited,
 templates excluded from host VM counts …) and a `vMetaData` sheet that names
-VEAT-Collector and its version. VEAT 1.4.0's own importer reads the workbook without
-changes (tested). Two things VEAT 1.4.0 does not know yet: it shows no tool version for
-these exports (it looks for the former vMetaData column names), and it does not recognise
-`VEAT-Collector_tab<sheet>.csv` files in a ZIP of CSV files; import the workbook.
+VEAT-Collector and its version. The eleven Supervisor and VPC sheets sit between
+`vFileInfo` and `vHealth`; importers that do not know them skip them. VEAT 1.5.0 reads the
+workbook and a ZIP of the `VEAT-Collector_tab<sheet>.csv` files, and shows the collector
+version (tested). VEAT 1.4.0 reads the workbook too, but shows no tool version and does
+not recognise the CSV file names.
 
 Areas that are computed rather than read from vCenter can differ in detail: vHealth
 message wording, `Internal Sort Column`, `VMRef`, and the naming of tag columns. The
@@ -288,7 +332,7 @@ Rust 1.97 and zig as linker (`--glibc217`) so that it runs on glibc 2.17 and new
 
 | File | Content |
 | --- | --- |
-| `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (27 sheets). |
+| `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (38 sheets: 27 inventory sheets and 11 Supervisor/VPC sheets). |
 | `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS_csv/VEAT-Collector_tab<sheet>.csv` | With `--csv`: one CSV per sheet (1.0.0 wrote them to `csv/`). |
 | `veat-collector-debug.log` | Debug log (appended on every run). |
 | `collection-summary.json` | Status, counts, timings, warnings, account, privilege verdict. |

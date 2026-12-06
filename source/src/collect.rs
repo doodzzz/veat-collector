@@ -12,10 +12,12 @@ use crate::invrows;
 use crate::log::Log;
 use crate::privileges;
 use crate::schema::{self, Dynamic, Sheet};
+use crate::rest;
 use crate::tags;
 use crate::util;
 use crate::vim::{self, explain_fault, explain_http_error, Fault, MoRef, TlsOptions, Vim};
 use crate::vmrows::{self, VmCtx};
+use crate::wcp;
 use crate::writer::Book;
 use anyhow::{anyhow, Context, Result};
 use futures::stream::{self, StreamExt};
@@ -243,28 +245,60 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
             }
         }
 
-        // 4. Inventory + tags in parallel.
+        // 4. Inventory in parallel with the REST reads (tags, Supervisors and VPCs).
         events::phase(&vc, "inventory");
         let ti = Instant::now();
         let server = t.sdk_server();
-        let tags_fut = async {
-            if !o.tags {
-                return None;
+        let api_version = sc.about.api_version.clone();
+        let rest_fut = async {
+            if !o.tags && !vim::api_at_least(&api_version, "7.0") {
+                return (None, wcp::Wcp::default(), None);
             }
             let base = if t.port == 443 { format!("https://{host}") } else { format!("https://{host}:{}", t.port) };
-            match tags::fetch(&http, &base, &t.username, &t.password, &log).await {
-                Ok(m) => Some(m),
+            let api = match rest::Rest::login(&http, &base, &t.username, &t.password, &log).await {
+                Ok(a) => a,
                 Err(e) => {
-                    log.info(format!("tags not collected: {e}"));
-                    None
+                    if o.tags {
+                        log.info(format!("tags not collected: {e}"));
+                    }
+                    let w = if vim::api_at_least(&api_version, "7.0") {
+                        Some(format!("Supervisor and VPC details not collected: {e}"))
+                    } else {
+                        None
+                    };
+                    return (None, wcp::Wcp::default(), w);
                 }
-            }
+            };
+            let tw = Instant::now();
+            let (tag_map, w) = futures::join!(
+                async {
+                    if !o.tags {
+                        return None;
+                    }
+                    match tags::fetch(&api, &log).await {
+                        Ok(m) => Some(m),
+                        Err(e) => {
+                            log.info(format!("tags not collected: {e}"));
+                            None
+                        }
+                    }
+                },
+                async {
+                    let w = wcp::fetch(&api, &api_version, &log).await;
+                    log.info(format!("Supervisor/VPC: {} ({} ms)", w.counts(), tw.elapsed().as_millis()));
+                    w
+                }
+            );
+            api.logout().await;
+            (tag_map, w, None)
         };
-        let (inv_res, tag_map) = futures::join!(inv::gather(&vim, &root, o.anon.as_deref(), &server), tags_fut);
+        let (inv_res, (tag_map, wcp_data, rest_warning)) = futures::join!(inv::gather(&vim, &root, o.anon.as_deref(), &server), rest_fut);
         let (mut inv, view) = inv_res?;
         if let Some(m) = tag_map {
             inv.tags = m;
         }
+        inv.warnings.extend(rest_warning);
+        inv.warnings.extend(wcp_data.warnings.iter().map(|w| format!("Supervisor/VPC: {w}")));
         for w in &inv.warnings {
             log.warn(w);
         }
@@ -358,6 +392,18 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
             log.info(format!("vFileInfo: {} files ({} ms)", rows.len(), tf.elapsed().as_millis()));
             put(&mut book, Sheet::VFileInfo, rows)?;
         }
+        let wr = wcp::rows(&wcp_data, &inv, o.anon.as_deref(), &mut health);
+        put(&mut book, Sheet::VSupervisor, wr.supervisor)?;
+        put(&mut book, Sheet::VSupervisorNet, wr.network)?;
+        put(&mut book, Sheet::VSupervisorService, wr.service)?;
+        put(&mut book, Sheet::VNamespace, wr.namespace)?;
+        put(&mut book, Sheet::VVmClass, wr.vm_class)?;
+        put(&mut book, Sheet::VZone, wr.zone)?;
+        put(&mut book, Sheet::VNsxProject, wr.project)?;
+        put(&mut book, Sheet::VVpc, wr.vpc)?;
+        put(&mut book, Sheet::VVpcSubnet, wr.subnet)?;
+        put(&mut book, Sheet::VVpcProfile, wr.profile)?;
+        put(&mut book, Sheet::VIpBlock, wr.ip_block)?;
         let sdk = [Cell::from(inv.server.clone()), Cell::from(inv.vc_uuid.clone())];
         for (name, msg, kind) in &health.rows {
             book.row(Sheet::VHealth, &[Cell::from(name.clone()), Cell::from(msg.clone()), Cell::from(kind.clone()), sdk[0].clone(), sdk[1].clone()])?;
