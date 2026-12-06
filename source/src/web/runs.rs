@@ -72,6 +72,9 @@ pub struct CollectOptions {
     /// Upload destinations (ids): each vCenter's collection goes up as one ZIP.
     #[serde(default)]
     pub upload: Vec<String>,
+    /// Retention: keep the newest N collections of each vCenter (0 = keep all).
+    #[serde(default)]
+    pub keep: u32,
 }
 
 /// Uploading existing collections.
@@ -211,7 +214,6 @@ pub fn collect_args(cfg: &WebConfig, o: &CollectOptions, run_id: &str) -> Result
         (o.exclude_tags, "--exclude-tags"),
         (o.exclude_custom_annotations, "--exclude-custom-annotations"),
         (o.get_file_info, "--get-file-info"),
-        (o.allow_write_privileges, "--allow-write-privileges"),
     ] {
         if on {
             a.push(flag.into());
@@ -226,6 +228,13 @@ pub fn collect_args(cfg: &WebConfig, o: &CollectOptions, run_id: &str) -> Result
             a.push("--upload".into());
             a.push(d.name.clone());
         }
+    }
+    if o.keep > 1000 {
+        bail!("retention: keep between 1 and 1000 collections (0 keeps all)");
+    }
+    if o.keep > 0 {
+        a.push("--keep".into());
+        a.push(o.keep.to_string());
     }
     let tz = o.timezone.trim();
     if !tz.is_empty() && !tz.eq_ignore_ascii_case("local") {
@@ -331,6 +340,8 @@ pub struct VcRow {
     pub read_only: Option<bool>,
     #[serde(default)]
     pub uploads: Vec<crate::upload::UploadResult>,
+    #[serde(default)]
+    pub retention: Option<crate::upload::Retention>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -366,6 +377,11 @@ pub struct Run {
     pub uploaded: usize,
     #[serde(default)]
     pub upload_failed: usize,
+    /// Older collections deleted by retention, and vCenters where retention failed.
+    #[serde(default)]
+    pub pruned: usize,
+    #[serde(default)]
+    pub retention_failed: usize,
 }
 
 impl Run {
@@ -727,6 +743,8 @@ impl Runs {
                     r.cancelled = v["cancelled"].as_u64().unwrap_or(0) as usize;
                     r.uploaded = v["uploaded"].as_u64().unwrap_or(0) as usize;
                     r.upload_failed = v["upload_failed"].as_u64().unwrap_or(0) as usize;
+                    r.pruned = v["pruned"].as_u64().unwrap_or(0) as usize;
+                    r.retention_failed = v["retention_failed"].as_u64().unwrap_or(0) as usize;
                     r.summary = summary;
                 });
             }
@@ -739,6 +757,12 @@ impl Runs {
                             None => row.uploads.push(u),
                         }
                     });
+                    self.save(id);
+                }
+            }
+            "retention" => {
+                if let Ok(x) = serde_json::from_value::<crate::upload::Retention>(v["result"].clone()) {
+                    self.update(id, |r| Self::row(r, &vc).retention = Some(x));
                     self.save(id);
                 }
             }

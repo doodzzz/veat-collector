@@ -36,7 +36,6 @@ pub struct Opts {
     pub xlsx: bool,
     pub tags: bool,
     pub custom_fields: bool,
-    pub allow_write: bool,
     pub file_info: bool,
     pub file_info_timeout: Duration,
     pub thresholds: Thresholds,
@@ -68,6 +67,8 @@ pub struct Outcome {
     pub anonymized: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub uploads: Vec<crate::upload::UploadResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retention: Option<crate::upload::Retention>,
 }
 
 fn describe(e: &anyhow::Error, host: &str, port: u16) -> String {
@@ -221,23 +222,16 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
                 if !pc.tolerated.is_empty() {
                     log.info(format!("account also holds read-only privileges used for vLicense/vFileInfo: {}", pc.tolerated.join(", ")));
                 }
-                if !pc.read_only() {
-                    let msg = format!(
-                        "the account is not read-only: it holds {} privilege(s) beyond the Read-only role ({}{})",
+                // Any account is fine (the collector only reads): the privileges are logged, not judged.
+                if pc.read_only() {
+                    log.info("account has the Read-only role");
+                } else {
+                    log.info(format!(
+                        "account holds {} privilege(s) beyond the Read-only role ({}{}); the collector only reads",
                         pc.extra.len(),
                         pc.extra.iter().take(8).cloned().collect::<Vec<_>>().join(", "),
                         if pc.extra.len() > 8 { ", ..." } else { "" }
-                    );
-                    if o.allow_write {
-                        log.warn(format!("{msg}; continuing because --allow-write-privileges was given"));
-                        out.warnings.push(msg);
-                    } else {
-                        return Err(anyhow!(
-                            "{msg}. Use an account with the Read-only role assigned at the vCenter root (propagated), or pass --allow-write-privileges to override"
-                        ));
-                    }
-                } else {
-                    log.info("account is read-only (Read-only role)");
+                    ));
                 }
             }
             Err(e) => {

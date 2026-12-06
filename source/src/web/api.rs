@@ -54,6 +54,7 @@ pub fn routes(app: S) -> Router {
         .route("/api/files/zip", get(zip_dir))
         .route("/api/files/latest", get(zip_latest))
         .route("/api/files/exports", get(export_list))
+        .route("/api/files/delete", post(delete_exports))
         .route("/api/inputs", get(inputs).post(upload_input))
         .route("/api/inputs/{name}", get(preview_input).delete(delete_input))
         .route("/api/template", get(template))
@@ -263,6 +264,68 @@ struct PathQ {
 
 fn resolve(app: &S, rel: &str) -> R<PathBuf> {
     files::resolve(&app.cfg.exports(), rel).map_err(|e| ApiError(StatusCode::NOT_FOUND, format!("{e:#}")))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteReq {
+    path: String,
+    /// vcenter (the whole folder), older (every collection but the newest) or collection (one stamp)
+    what: String,
+    #[serde(default)]
+    stamp: String,
+}
+
+/// Deletes exports of one vCenter folder (local files only; uploaded copies are not touched).
+async fn delete_exports(State(app): State<S>, Json(q): Json<DeleteReq>) -> R<Json<Value>> {
+    let root = app.cfg.exports();
+    let dir = resolve(&app, &q.path)?;
+    if q.path.trim().trim_matches('/').is_empty() || dir == root.canonicalize().unwrap_or(root.clone()) {
+        return err(StatusCode::BAD_REQUEST, "choose a vCenter folder");
+    }
+    if !dir.is_dir() || !files::is_vcenter_dir(&dir) {
+        return err(StatusCode::BAD_REQUEST, "not a vCenter folder (no collections in it)");
+    }
+    if let Some(r) = app.runs.list().into_iter().find(|r| r.active() && (r.kind == "collect" || r.kind == "upload")) {
+        let what = if r.kind == "upload" { "upload" } else { "collection" };
+        return err(StatusCode::CONFLICT, format!("{what} {} is running: delete after it finishes", r.id));
+    }
+    let rel = files::rel_of(&root, &dir);
+    let (deleted, removed) = tokio::task::spawn_blocking(move || -> Result<(Vec<String>, bool), ApiError> {
+        let all = files::stamps(&dir);
+        let which: Vec<String> = match q.what.as_str() {
+            "vcenter" => {
+                std::fs::remove_dir_all(&dir).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, denied(&dir, e)))?;
+                return Ok((all, true));
+            }
+            "older" => files::beyond(&dir, 1),
+            "collection" => {
+                if !all.contains(&q.stamp) {
+                    return Err(ApiError(StatusCode::NOT_FOUND, format!("no collection {} in this folder", q.stamp)));
+                }
+                vec![q.stamp.clone()]
+            }
+            _ => return Err(ApiError(StatusCode::BAD_REQUEST, "what must be vcenter, older or collection".into())),
+        };
+        let (done, e) = files::delete_collections(&dir, &which);
+        match e {
+            Some(e) if done.is_empty() => Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR, e)),
+            Some(e) => Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("deleted {} collection(s), then: {e}", done.len()))),
+            None => Ok((done, false)),
+        }
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    eprintln!("exports deleted: {rel} ({} collection(s){})", deleted.len(), if removed { ", folder removed" } else { "" });
+    Ok(Json(json!({"ok": true, "deleted": deleted, "folder_removed": removed})))
+}
+
+fn denied(p: &Path, e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+        format!("cannot delete {}: {e} (it may belong to root from an older command-line run: delete it as root)", p.display())
+    } else {
+        format!("cannot delete {}: {e}", p.display())
+    }
 }
 
 async fn list_files(State(app): State<S>, Query(q): Query<PathQ>) -> R<Json<Value>> {

@@ -44,7 +44,7 @@ struct Cli {
 enum Cmd {
     /// Collect every vCenter in the CSV (up to --parallel at the same time)
     Collect(CollectArgs),
-    /// Check connectivity, login and read-only privileges only (writes nothing)
+    /// Check connectivity, login and the account's privileges (writes nothing)
     Check(CheckArgs),
     /// Compare a reference export with a VEAT-Collector export of the same vCenter
     Compare {
@@ -166,8 +166,9 @@ struct CollectArgs {
     /// Populate vFileInfo by browsing every datastore (needs Datastore.Browse; slow)
     #[arg(long)]
     get_file_info: bool,
-    /// Continue when the account holds privileges beyond the Read-only role
-    #[arg(long)]
+    /// No effect since 1.5.0 (accounts with more than the Read-only role are accepted); kept for old scripts
+    #[arg(long, hide = true)]
+    #[allow(dead_code)]
     allow_write_privileges: bool,
     /// Write timestamps in UTC instead of this machine's local time
     #[arg(long, conflicts_with = "timezone")]
@@ -199,6 +200,10 @@ struct CollectArgs {
     /// Destinations file (managed on the web page)
     #[arg(long, value_name = "FILE", default_value = cloud::DEFAULT_FILE)]
     destinations: PathBuf,
+    /// Retention: after each vCenter, keep only its newest N collections; older ones are
+    /// deleted, and their ZIPs in the --upload destinations are moved to the trash (0 = keep all)
+    #[arg(long, value_name = "N", default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=1000))]
+    keep: u32,
     /// Only print warnings, errors and the final summary
     #[arg(short, long)]
     quiet: bool,
@@ -384,7 +389,6 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         xlsx: !a.no_xlsx,
         tags: !a.exclude_tags,
         custom_fields: !a.exclude_custom_annotations,
-        allow_write: a.allow_write_privileges,
         file_info: a.get_file_info,
         file_info_timeout: Duration::from_secs(600),
         thresholds: health::Thresholds {
@@ -426,6 +430,7 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         let opts = opts.clone();
         let names = (t.server(), t.sdk_server(), t.ip.map(|i| i.to_string()).unwrap_or_default());
         let ups = uploaders.clone();
+        let keep = a.keep as usize;
         handles.push((
             names,
             tokio::spawn(async move {
@@ -440,6 +445,13 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
                 {
                     // the vCenter is already reported done: upload events carry the progress
                     o.uploads = upload::upload_collection(&ups, &c).await;
+                }
+                if keep > 0
+                    && o.status.starts_with("ok")
+                    && !events::cancelled()
+                    && let Some(c) = upload::Collection::from_paths(&key, o.export.as_deref(), o.csv_dir.as_deref())
+                {
+                    o.retention = Some(upload::retain(&ups, &c.folder, &key, keep, &o.uploads).await);
                 }
                 o
             }),
@@ -465,7 +477,7 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
     let sum_csv = a.output.join(format!("veat-collector-summary_{stamp}.csv"));
     {
         let mut w = csv::Writer::from_path(&sum_csv)?;
-        w.write_record(["vcenter", "ip", "status", "vms", "hosts", "clusters", "datastores", "seconds", "user", "read_only", "version", "export", "debug_log", "message", "warnings", "uploads"])?;
+        w.write_record(["vcenter", "ip", "status", "vms", "hosts", "clusters", "datastores", "seconds", "user", "read_only", "version", "export", "debug_log", "message", "warnings", "uploads", "retention"])?;
         for r in &results {
             w.write_record([
                 r.vcenter.clone(),
@@ -484,6 +496,7 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
                 r.message.clone(),
                 r.warnings.join(" | "),
                 upload::summary(&r.uploads),
+                r.retention.as_ref().map(|x| x.summary()).unwrap_or_default(),
             ])?;
         }
         w.flush()?;
@@ -507,6 +520,8 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
     let ok = results.len() - failed - cancelled;
     let upload_failed = results.iter().flat_map(|r| r.uploads.iter()).filter(|u| u.status == "failed").count();
     let uploaded = results.iter().flat_map(|r| r.uploads.iter()).filter(|u| u.status == "ok").count();
+    let retention_failed = results.iter().filter(|r| r.retention.as_ref().map(|x| x.failed()).unwrap_or(false)).count();
+    let pruned: usize = results.iter().filter_map(|r| r.retention.as_ref()).map(|x| x.deleted.len()).sum();
     events::emit(serde_json::json!({
         "ev": "finish",
         "ok": ok,
@@ -517,6 +532,8 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         "anon_map": a.anon_map.as_ref().filter(|_| anon.is_some()).map(|p| p.display().to_string()),
         "uploaded": uploaded,
         "upload_failed": upload_failed,
+        "pruned": pruned,
+        "retention_failed": retention_failed,
     }));
     if !events::on() {
         print_summary(&results);
@@ -531,8 +548,11 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         if !uploaders.is_empty() {
             println!("{uploaded} upload(s) done{}", if upload_failed > 0 { format!(", {upload_failed} failed (see the warnings above)") } else { String::new() });
         }
+        if a.keep > 0 {
+            println!("Retention (newest {}): {pruned} older collection(s) deleted{}", a.keep, if retention_failed > 0 { format!(", {retention_failed} vCenter(s) with retention errors (see the warnings above)") } else { String::new() });
+        }
     }
-    Ok(if cancelled > 0 { 130 } else if failed == 0 && upload_failed == 0 { 0 } else { 2 })
+    Ok(if cancelled > 0 { 130 } else if failed == 0 && upload_failed == 0 && retention_failed == 0 { 0 } else { 2 })
 }
 
 async fn check(a: CheckArgs) -> Result<i32> {
@@ -565,9 +585,9 @@ async fn check(a: CheckArgs) -> Result<i32> {
                 let pc = privileges::check(&v, &root, &user, &key).await;
                 v.logout().await;
                 let verdict = match pc {
-                    Ok(pc) if pc.read_only() && pc.can_read_root => "read-only, sees the whole inventory".to_string(),
-                    Ok(pc) if pc.read_only() => "read-only, but NO System.Read at the root: export would be incomplete".to_string(),
-                    Ok(pc) => format!("NOT read-only: {}", pc.extra.join(", ")),
+                    Ok(pc) if !pc.can_read_root => "NO System.Read at the root: the export would be incomplete".to_string(),
+                    Ok(pc) if pc.read_only() => "Read-only role, sees the whole inventory".to_string(),
+                    Ok(pc) => format!("sees the whole inventory ({} privileges beyond Read-only)", pc.extra.len()),
                     Err(e) => format!("privileges not verifiable: {e}"),
                 };
                 Ok(format!("{} | {} | {}", sc.about.full_name, user, verdict))

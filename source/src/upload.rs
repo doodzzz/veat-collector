@@ -28,8 +28,7 @@ impl Collection {
     }
 
     pub fn zip_name(&self) -> String {
-        let n = self.folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "vcenter".into());
-        format!("{n}_{}.zip", self.stamp)
+        zip_name_for(&self.folder, &self.stamp)
     }
 
     /// Remote folder: the collection date.
@@ -50,6 +49,12 @@ impl Collection {
         files::write_zip(w, base, &items, "")?;
         Ok(tmp)
     }
+}
+
+/// `<vCenter folder>_<stamp>.zip`
+pub fn zip_name_for(folder: &Path, stamp: &str) -> String {
+    let n = folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "vcenter".into());
+    format!("{n}_{stamp}.zip")
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -99,10 +104,10 @@ fn mb(b: u64) -> String {
 }
 
 /// Appends a line to the vCenter's debug log (best effort).
-fn note(folder: &Path, line: &str) {
+fn note(folder: &Path, level: &str, line: &str) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(folder.join("veat-collector-debug.log")) {
-        let _ = writeln!(f, "{} INFO  upload: {line}", crate::util::now_fixed().format("%Y-%m-%d %H:%M:%S%.3f"));
+        let _ = writeln!(f, "{} {level:<5} {line}", crate::util::now_fixed().format("%Y-%m-%dT%H:%M:%S%:z"));
     }
 }
 
@@ -161,7 +166,7 @@ fn report(c: &Collection, r: &UploadResult) {
         "cancelled" => format!("upload of {} to {} '{}' stopped", c.zip_name(), r.kind, r.dest),
         _ => format!("upload of {} to {} '{}' failed: {}", c.zip_name(), r.kind, r.dest, r.message),
     };
-    note(&c.folder, &line);
+    note(&c.folder, if r.status == "ok" { "INFO" } else { "WARN" }, &format!("upload: {line}"));
     if events::on() {
         events::emit(serde_json::json!({"ev": "upload", "vc": c.key, "result": r}));
         events::emit(serde_json::json!({"ev": "log", "vc": c.key, "level": if r.status == "ok" { "INFO" } else { "WARN" }, "msg": line}));
@@ -302,4 +307,108 @@ pub async fn destinations(destinations_file: &Path, test: Option<&str>) -> Resul
         println!("{:<w$}  {:<12}  {}", d.name, d.kind_label(), d.folder);
     }
     Ok(0)
+}
+
+// ---------------------------------------------------------------- retention
+
+/// Uploaded copies moved to the trash in one destination.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct RemoteTrash {
+    pub dest_id: String,
+    pub dest: String,
+    pub kind: String,
+    /// ok or failed
+    pub status: String,
+    pub trashed: usize,
+    /// Not found there (never uploaded, or already removed).
+    pub missing: usize,
+    pub message: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Retention {
+    pub keep: usize,
+    /// ok, nothing, skipped (an upload failed) or failed
+    pub status: String,
+    /// Collections deleted locally (stamps, oldest first).
+    pub deleted: Vec<String>,
+    pub message: String,
+    pub remote: Vec<RemoteTrash>,
+}
+
+impl Retention {
+    pub fn failed(&self) -> bool {
+        self.status == "failed" || self.remote.iter().any(|r| r.status == "failed")
+    }
+
+    pub fn summary(&self) -> String {
+        let mut s = match self.status.as_str() {
+            "nothing" => format!("keeps the newest {}: nothing older", self.keep),
+            "skipped" => format!("keeps the newest {}: {}", self.keep, self.message),
+            "failed" if self.deleted.is_empty() => format!("keeps the newest {}: {}", self.keep, self.message),
+            "failed" => format!("keeps the newest {}: deleted {} older collection(s), then {}", self.keep, self.deleted.len(), self.message),
+            _ => format!("keeps the newest {}: deleted {} older collection(s)", self.keep, self.deleted.len()),
+        };
+        for r in self.remote.iter().filter(|r| r.status == "ok" && r.trashed + r.missing > 0) {
+            s.push_str(&format!("; {} '{}': {} moved to the trash", r.kind, r.dest, r.trashed));
+        }
+        s
+    }
+}
+
+/// Keeps the newest `keep` collections of a vCenter folder. For each older one, oldest first,
+/// its uploaded ZIP is first moved to the trash in every destination (empty date folders too),
+/// then the local copy is deleted. A destination error stops there and keeps the local copy, so
+/// the next run tries again and nothing is left behind in a destination.
+pub async fn retain(ups: &[Arc<Uploader>], folder: &Path, key: &str, keep: usize, uploads: &[UploadResult]) -> Retention {
+    let mut r = Retention { keep, status: "ok".into(), ..Default::default() };
+    let old = files::beyond(folder, keep);
+    r.remote = ups
+        .iter()
+        .map(|u| RemoteTrash { dest_id: u.d.id.clone(), dest: u.d.name.clone(), kind: u.d.kind_label().into(), status: "ok".into(), ..Default::default() })
+        .collect();
+    if old.is_empty() {
+        r.status = "nothing".into();
+        r.remote.clear();
+    } else if uploads.iter().any(|x| x.status != "ok") {
+        r.status = "skipped".into();
+        r.message = "an upload failed, so nothing was deleted (the destinations keep their copies)".into();
+        r.remote.clear();
+    } else {
+        'stamps: for st in &old {
+            let date: String = st.chars().take(10).collect();
+            let name = zip_name_for(folder, st);
+            for (u, t) in ups.iter().zip(r.remote.iter_mut()) {
+                match events::or_cancel(u.trash(&date, &name)).await {
+                    Ok(true) => t.trashed += 1,
+                    Ok(false) => t.missing += 1,
+                    Err(e) => {
+                        t.status = "failed".into();
+                        t.message = if events::is_cancel(&e) { "stopped".into() } else { format!("{e:#}") };
+                        r.status = "failed".into();
+                        r.message = format!("{} '{}': {}; {st} and newer are kept locally", t.kind, t.dest, t.message);
+                        break 'stamps;
+                    }
+                }
+            }
+            let (_, err) = files::delete_collections(folder, std::slice::from_ref(st));
+            if let Some(e) = err {
+                r.status = "failed".into();
+                r.message = e;
+                break;
+            }
+            r.deleted.push(st.clone());
+        }
+    }
+    let line = format!("retention: {}{}", r.summary(), if r.deleted.is_empty() { String::new() } else { format!(" ({})", r.deleted.join(", ")) });
+    note(folder, if r.failed() { "WARN" } else { "INFO" }, &line);
+    if events::on() {
+        events::emit(serde_json::json!({"ev": "retention", "vc": key, "result": r}));
+        events::emit(serde_json::json!({"ev": "log", "vc": key, "level": if r.failed() { "WARN" } else { "INFO" }, "msg": line}));
+    } else if r.failed() {
+        eprintln!("warning: {key}: {line}");
+    } else {
+        println!("{key}: {line}");
+    }
+    r
 }

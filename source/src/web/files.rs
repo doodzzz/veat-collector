@@ -52,6 +52,9 @@ pub struct Entry {
     pub vcenter: Option<VcSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub items: Option<usize>,
+    /// Collection stamp of a workbook or CSV folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<String>,
 }
 
 #[derive(Serialize, Default)]
@@ -154,6 +157,7 @@ pub fn list(root: &Path, dir: &Path) -> Result<Vec<Entry>> {
             modified: mtime(&m),
             vcenter: if dir && is_vcenter_dir(&path) { Some(vc_summary(&path)) } else { None },
             items: if dir { std::fs::read_dir(&path).map(|r| r.count()).ok() } else { None },
+            stamp: stamp_of(&name).map(String::from),
             dir,
             name,
         });
@@ -198,6 +202,45 @@ fn stamped(vc: &Path) -> Vec<(String, PathBuf)> {
     }
     items.sort();
     items
+}
+
+/// Stamps of every collection in a vCenter folder, oldest first.
+pub fn stamps(vc: &Path) -> Vec<String> {
+    let mut v: Vec<String> = stamped(vc).into_iter().map(|x| x.0).collect();
+    v.dedup();
+    v
+}
+
+/// Deletes the workbook and CSV folder of each stamp (either name prefix). Returns the stamps
+/// that are gone; the first failure stops and is returned with what was already deleted.
+pub fn delete_collections(vc: &Path, which: &[String]) -> (Vec<String>, Option<String>) {
+    let items = stamped(vc);
+    let mut done = Vec::new();
+    for st in which {
+        let mut ok = true;
+        for (_, p) in items.iter().filter(|x| &x.0 == st) {
+            let r = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+            if let Err(e) = r {
+                let why = if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    format!("{e} (the folder may belong to root from an older command-line run: chmod g+w it, or delete it as root)")
+                } else {
+                    e.to_string()
+                };
+                return (done, Some(format!("cannot delete {}: {why}", p.display())));
+            }
+            ok &= !p.exists();
+        }
+        if ok {
+            done.push(st.clone());
+        }
+    }
+    (done, None)
+}
+
+/// The stamps beyond the newest `keep` (oldest first).
+pub fn beyond(vc: &Path, keep: usize) -> Vec<String> {
+    let all = stamps(vc);
+    if keep == 0 || all.len() <= keep { Vec::new() } else { all[..all.len() - keep].to_vec() }
 }
 
 /// Stamp of the newest export in a vCenter folder.
@@ -364,6 +407,9 @@ mod tests {
             std::os::unix::fs::symlink(d.path().join("secret.txt"), root.join("link")).unwrap();
             assert!(resolve(&root, "link").is_err(), "symlinks out of the root are refused");
         }
+        assert_eq!(stamps(&root.join("vc1")).len(), 2);
+        assert_eq!(beyond(&root.join("vc1"), 1), vec!["2026-01-01_00.00.00".to_string()]);
+        assert!(beyond(&root.join("vc1"), 2).is_empty() && beyond(&root.join("vc1"), 0).is_empty());
         let l = latest_files(&root.join("vc1"));
         let names: Vec<String> = l.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
         assert_eq!(names, vec!["VEAT-Collector_export_all_2026-02-01_00.00.00.xlsx", "collection-summary.json"]);

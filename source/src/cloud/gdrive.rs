@@ -285,6 +285,43 @@ pub async fn upload(u: &Uploader, sub: &str, path: &Path, name: &str) -> Result<
     }
 }
 
+async fn set_trashed(u: &Uploader, id: &str, what: &str) -> Result<()> {
+    let tok = token(u).await?;
+    let url = format!("{}/drive/v3/files/{id}?supportsAllDrives=true&fields=id,trashed", api());
+    let body = json!({"trashed": true});
+    let r = u.send(what, || u.http.patch(&url).bearer_auth(&tok).json(&body)).await?;
+    let st = r.status().as_u16();
+    if (200..300).contains(&st) {
+        return Ok(());
+    }
+    let t = r.text().await.unwrap_or_default();
+    if st == 403 {
+        bail!("{what}: HTTP 403: {} (moving files to the trash in a Shared Drive needs the Content manager role for the service account)", error_text(&t));
+    }
+    Err(api_error(what, st, &t))
+}
+
+/// Moves a file to the Shared Drive's trash, then its date folder when it is left empty.
+pub async fn trash(u: &Uploader, sub: &str, name: &str) -> Result<bool> {
+    let Some(folder) = find(u, &u.d.folder, sub, true).await? else { return Ok(false) };
+    let Some(id) = find(u, &folder, name, false).await? else { return Ok(false) };
+    set_trashed(u, &id, "Google Drive trash").await?;
+    let drive = u.drive_id.lock().await.clone().unwrap_or_default();
+    let q = format!("'{}' in parents and trashed = false", q_escape(&folder));
+    let url = format!(
+        "{}/drive/v3/files?q={}&corpora=drive&driveId={}&includeItemsFromAllDrives=true&supportsAllDrives=true&fields=files(id)&pageSize=1",
+        api(),
+        enc(&q),
+        enc(&drive)
+    );
+    let v = get(u, "Google Drive listing", &url).await?;
+    if v["files"].as_array().map(|a| a.is_empty()).unwrap_or(false) {
+        set_trashed(u, &folder, "Google Drive trash (empty date folder)").await?;
+        u.folders.lock().await.remove(sub);
+    }
+    Ok(true)
+}
+
 fn finished(v: &Value, name: &str, size: u64, replaced: bool) -> Result<Uploaded> {
     let id = v["id"].as_str().ok_or_else(|| anyhow!("Google Drive did not return the uploaded file"))?.to_string();
     Ok(Uploaded {

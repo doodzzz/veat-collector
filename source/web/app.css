@@ -30,6 +30,7 @@ body { font-family: var(--clr-body-font); }
 
 /* icons (inline Clarity SVG shapes) */
 .ic { width: 16px; height: 16px; fill: currentColor; vertical-align: -3px; flex: 0 0 auto; }
+.ret .ic { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
 .ic.lg { width: 20px; height: 20px; vertical-align: -5px; }
 .ic.xl { width: 36px; height: 36px; }
 .ic.ok { color: var(--v-ok); } .ic.bad { color: var(--v-bad); } .ic.warn { color: var(--v-warn); } .ic.info { color: var(--v-accent); }

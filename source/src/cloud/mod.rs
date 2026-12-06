@@ -271,6 +271,16 @@ impl Uploader {
         }
     }
 
+    /// Moves `name` in sub-folder `sub` to the trash; then the sub-folder too when it is empty.
+    /// Ok(false) when the file is not there (nothing to do).
+    pub async fn trash(&self, sub: &str, name: &str) -> Result<bool> {
+        match self.d.kind.as_str() {
+            "box" => boxcom::trash(self, sub, name).await,
+            "gdrive" => gdrive::trash(self, sub, name).await,
+            _ => bail!("unknown destination type"),
+        }
+    }
+
     /// Sends a request built by `mk`, retrying network errors, 429 and 5xx (three tries,
     /// honouring Retry-After up to a minute).
     pub(crate) async fn send(&self, what: &str, mk: impl Fn() -> reqwest::RequestBuilder) -> Result<reqwest::Response> {

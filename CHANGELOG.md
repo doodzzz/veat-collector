@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.5.0 (2026-12-07)
+
+Retention, deleting exports, and no more complaints about accounts beyond Read-only.
+
+- **Retention.** A schedule (or a single collection) can keep only the newest N collections
+  of each vCenter (1-1000). After a vCenter is collected and uploaded, each older
+  collection's ZIP is moved to the trash in the schedule's Box and Google Drive
+  destinations (with its date folder when left empty), then its workbook and CSV folder are
+  deleted locally. The summary and the debug log stay. Nothing is deleted when the
+  collection or an upload failed; a destination that refuses (Box needs Editor, Google
+  Drive Content manager) keeps that collection locally so the next run retries, and the run
+  ends *Completed with errors*. Shown per vCenter in the run view, in the schedules list
+  and in the debug log. Command line: `collect --keep N`; the summary CSV has a
+  `retention` column.
+- **Deleting exports.** On the Exports page: delete one collection (workbook and CSV folder
+  together), every collection but the newest, or a whole vCenter folder, each after a
+  confirmation that says uploaded copies stay. Refused while a collection or upload runs;
+  permission problems are explained.
+- **Any account that sees the inventory is collected.** Privileges beyond the Read-only
+  role are logged, not judged: no warning, no refusal, no override needed. The
+  *Allow write privileges* toggle is gone; `--allow-write-privileges` is still accepted
+  and does nothing. `check` reports what the account sees.
+- The debug log lines for uploads and retention use the same timestamps as the rest of
+  the log.
+
 ## 1.4.0 (2026-12-06)
 
 Uploads to Box or Google Drive, and scheduled collections.

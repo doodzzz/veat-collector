@@ -130,6 +130,59 @@ async fn subfolder(u: &Uploader, name: &str) -> Result<String> {
     Ok(id)
 }
 
+/// Id of the item called `name` directly in `parent` (folders or files), without creating it.
+async fn child(u: &Uploader, parent: &str, name: &str, folder: bool) -> Result<Option<String>> {
+    let want = if folder { "folder" } else { "file" };
+    let mut offset = 0u64;
+    loop {
+        let (st, v) = get_json(u, "Box folder listing", &format!("{}/2.0/folders/{parent}/items?fields=name,type&limit=1000&offset={offset}", api())).await?;
+        match st {
+            200 => {}
+            404 => return Ok(None),
+            _ => return Err(api_error("Box folder listing", st, &v)),
+        }
+        let entries = v["entries"].as_array().cloned().unwrap_or_default();
+        if let Some(e) = entries.iter().find(|e| e["type"].as_str() == Some(want) && e["name"].as_str() == Some(name)) {
+            return Ok(e["id"].as_str().map(String::from));
+        }
+        offset += entries.len() as u64;
+        if entries.is_empty() || offset >= v["total_count"].as_u64().unwrap_or(0) {
+            return Ok(None);
+        }
+    }
+}
+
+async fn delete(u: &Uploader, what: &str, url: &str) -> Result<bool> {
+    let tok = token(u).await?;
+    let r = u.send(what, || u.http.delete(url).bearer_auth(&tok)).await?;
+    let st = r.status().as_u16();
+    match st {
+        200..=299 => Ok(true),
+        404 => Ok(false),
+        403 => {
+            let v: Value = r.json().await.unwrap_or(Value::Null);
+            Err(anyhow::anyhow!("{:#} (moving files to the trash needs the Editor role for the app's service account)", api_error(what, st, &v)))
+        }
+        _ => {
+            let v: Value = r.json().await.unwrap_or(Value::Null);
+            Err(api_error(what, st, &v))
+        }
+    }
+}
+
+/// Moves a file to the Box trash, then its date folder when it is left empty.
+pub async fn trash(u: &Uploader, sub: &str, name: &str) -> Result<bool> {
+    let Some(folder) = child(u, &u.d.folder, sub, true).await? else { return Ok(false) };
+    let Some(id) = child(u, &folder, name, false).await? else { return Ok(false) };
+    let gone = delete(u, "Box trash", &format!("{}/2.0/files/{id}", api())).await?;
+    let (st, v) = get_json(u, "Box folder listing", &format!("{}/2.0/folders/{folder}/items?fields=name&limit=1", api())).await?;
+    if st == 200 && v["total_count"].as_u64() == Some(0) {
+        delete(u, "Box trash (empty date folder)", &format!("{}/2.0/folders/{folder}?recursive=false", api())).await?;
+        u.folders.lock().await.remove(sub);
+    }
+    Ok(gone)
+}
+
 fn sha1_b64(data: &[u8]) -> String {
     let d = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, data);
     base64::engine::general_purpose::STANDARD.encode(d.as_ref())

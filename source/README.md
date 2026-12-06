@@ -1,9 +1,16 @@
-# VEAT Collector 1.4.0
+# VEAT Collector 1.5.0
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
 one, an **inventory workbook in the layout VEAT imports**
 (`VEAT-Collector_export_all_<date>.xlsx`). Written in Rust; one self-contained binary for
 Photon OS (no Python, no OpenSSL, no Windows).
+
+Since 1.5.0: **retention** on schedules and collections (keep the newest N collections of
+each vCenter; older ones are deleted here and their uploaded ZIPs moved to the Box or
+Google Drive trash), **deleting exports** from the Exports page (one collection, every
+collection but the newest, or a whole vCenter folder), and accounts with more than the
+Read-only role are collected without complaint. See *Retention* and *Deleting exports*
+below.
 
 Since 1.4.0: **uploads to Box or Google Drive** (one ZIP per vCenter collection, in a
 folder per collection date) after a collection or on demand, and **scheduled
@@ -86,10 +93,10 @@ Open `https://<server>:8443` and sign in as `admin`.
 
 | Page | What it does |
 | --- | --- |
-| **Exports** | Every vCenter folder with its last status, VM and host counts. Download any file, a folder as ZIP, or **the latest export of every vCenter in one ZIP** (newest workbook and its CSV folder, the debug log and the collection summary of each vCenter, plus the run summary). Logs and JSON can be viewed in the page. **Upload** sends the newest collection of a vCenter, or of every vCenter in a folder, to Box or Google Drive. |
+| **Exports** | Every vCenter folder with its last status, VM and host counts. Download any file, a folder as ZIP, or **the latest export of every vCenter in one ZIP** (newest workbook and its CSV folder, the debug log and the collection summary of each vCenter, plus the run summary). Logs and JSON can be viewed in the page. **Upload** sends the newest collection of a vCenter, or of every vCenter in a folder, to Box or Google Drive. **Delete** removes one collection, every collection but the newest, or a whole vCenter folder (see *Deleting exports*). |
 | **New collection** | Every `collect` option: vCenter list, vCenters at a time, certificate checks and CA bundles, timeout, proxy, output folder, workbook / CSV, time zone, tags, custom attributes, vFileInfo, write-privilege override, anonymization (stable key, private map), performance and vHealth thresholds. Shows the equivalent command line. *Test connections* runs `check`. |
 | **Runs** | Live progress per vCenter (phase, VMs read, upload), the log, stop button, result, links to the files and to the uploaded ZIPs. One collection runs at a time; a stop logs every vCenter session out and keeps no partial files. |
-| **Schedules** | Collections that run by themselves: daily, weekly or monthly at a time in a chosen time zone, with every collection option and the upload destinations. Next run times, last result, run now, enable or disable. |
+| **Schedules** | Collections that run by themselves: daily, weekly or monthly at a time in a chosen time zone, with every collection option, the upload destinations and retention (keep the newest N collections). Next run times, last result, run now, enable or disable. |
 | **vCenter lists** | Upload the CSV (checked with the command-line rules; errors name the line), view it with passwords masked, test, delete. Lists are stored readable by the service only and can never be downloaded. |
 | **Certificates** | VMCA root certificates the collector trusts; the web certificate (upload your own or create a new self-signed one, used at once). |
 | **Anonymization** | The key that keeps pseudonyms stable across runs (created here, or uploaded from your command-line `--anon-key-file`), and the private maps of anonymized runs (kept outside Exports, never in a ZIP). |
@@ -131,7 +138,7 @@ leaves the server.
 | | Box | Google Drive |
 | --- | --- | --- |
 | Sign-in | A Custom App with **Server Authentication (Client Credentials Grant)**, authorized once by a Box admin (Admin Console › Integrations › Platform Apps Manager). Uploads as the app's service account (enterprise ID), or as a managed user (user ID; the app needs *App + Enterprise Access* and *Generate user access tokens*). | A **service account** key (JSON) from a Google Cloud project with the Google Drive API enabled. |
-| Destination folder | Shared with the app's service account (AutomationUser_…@boxdevedition.com, shown by *Test*) as Editor or Uploader. | In a **Shared Drive** where the service account is Content manager or Contributor. Service accounts have no storage of their own: a folder in a personal My Drive is refused. |
+| Destination folder | Shared with the app's service account (AutomationUser_…@boxdevedition.com, shown by *Test*) as Editor or Uploader; **Editor** when retention should also remove older ZIPs. | In a **Shared Drive** where the service account is Content manager or Contributor; **Content manager** when retention should also move older ZIPs to the trash. Service accounts have no storage of their own: a folder in a personal My Drive is refused. |
 | Large files | Up to 50 MB in one request, larger ZIPs in a chunked upload session (SHA-1 checked per part and for the whole file). | Resumable upload in 8 MiB chunks; an interrupted chunk resumes where the server stopped. |
 | Network | HTTPS to `api.box.com` and `upload.box.com`. | HTTPS to `oauth2.googleapis.com` and `www.googleapis.com`. |
 
@@ -178,6 +185,44 @@ run times as you edit.
 * *Run now* starts a schedule at once; a disabled schedule is kept but never runs.
 * A vCenter list, CA bundle or destination that a schedule uses cannot be deleted until
   the schedule is changed.
+* *Retention* (below) keeps the exports of a recurring schedule from growing without end.
+
+## Retention
+
+Under *Retention* on a schedule (or a single collection), **Keep only the newest
+collections** with a number N (1-1000). After each vCenter has been collected and
+uploaded, its collections beyond the newest N are removed, oldest first:
+
+1. the collection's ZIP is moved to the **trash** in every destination chosen under
+   *Upload* of that schedule (Box trash, or the Shared Drive's trash in Google Drive),
+   together with its date folder when that is left empty;
+2. then its workbook and CSV folder are deleted here.
+
+The newest N collections, `collection-summary.json` and the debug log always stay.
+Nothing is deleted for a vCenter whose collection or upload failed, and when a
+destination refuses (for example a Google service account that is only Contributor),
+that collection and the newer ones stay here so the next run tries again; the run ends
+*Completed with errors* and says why. Only the destinations of the schedule are touched:
+copies uploaded elsewhere stay. Each run shows, per vCenter, what was deleted and
+trashed; the debug log has the same line.
+
+From the command line: `--keep N` (0, the default, keeps everything), for example
+`veat-collector collect -i list.csv -o /var/lib/veat-collector/exports --upload "Box archive" --keep 8`.
+
+## Deleting exports
+
+On the **Exports** page, inside a vCenter folder:
+
+* **Delete** on a workbook or CSV folder row deletes that collection (its workbook and
+  CSV folder together);
+* **Delete older** deletes every collection but the newest;
+* **Delete vCenter** deletes the whole folder (all collections, the summary and the debug
+  log). The same **Delete** is on each vCenter row of a folder listing.
+
+Each asks for confirmation first. Only the files on the server are deleted: copies
+uploaded to Box or Google Drive stay. Deleting waits while a collection or an upload is
+running. Folders written by an older command-line run as root may refuse: delete those as
+root.
 
 ## The vCenter list (CSV)
 
@@ -192,7 +237,7 @@ vcenter02.example.local,,EXAMPLE\svc-veat,"pass,with,commas"
 * `ip` – optional. When set, the collector connects to this address while still
   presenting the FQDN, so DNS is not needed. When `fqdn` is empty, the IP is used for
   everything.
-* `username`, `password` – the read-only account (see below). Quote a password that
+* `username`, `password` – the collection account (see below). Quote a password that
   contains commas or quotes (`"a,b"`, `"say ""hi"""`). Spaces are kept.
 * `port` – optional extra column (default 443).
 * Lines starting with `#` are ignored; `;` is accepted as separator.
@@ -200,10 +245,11 @@ vcenter02.example.local,,EXAMPLE\svc-veat,"pass,with,commas"
 The file holds passwords: keep it `chmod 600` (the collector warns otherwise). Passwords
 never appear in logs, summaries or exports.
 
-## The account: administrator-level visibility, read-only privileges
+## The account: administrator-level visibility
 
-Create one service account and give it the built-in **Read-only** role on the whole
-inventory:
+The collector only reads, so any account that can see the whole inventory works. A
+dedicated service account with the built-in **Read-only** role on the whole inventory is
+the cleanest choice:
 
 1. vSphere Client → *Administration → Access Control → Global Permissions → Add*.
 2. User: the service account (SSO or AD). Role: **Read-only**. Tick **Propagate to children**.
@@ -212,14 +258,14 @@ A global permission covers every vCenter in the SSO domain and also the tag serv
 (needed for the tag columns). A permission on each vCenter's root object with *Propagate
 to children* works too.
 
-Before collecting, the collector checks the account's effective privileges on the root
-folder (`AuthorizationManager.FetchUserPrivilegeOnEntities`):
+Before collecting, the collector reads the account's effective privileges on the root
+folder (`AuthorizationManager.FetchUserPrivilegeOnEntities`) and logs them:
 
-* privileges beyond the Read-only role (`System.Anonymous`, `System.View`, `System.Read`)
-  → the vCenter is **refused** with a clear message listing them. Override with
-  `--allow-write-privileges` only if you must (it is logged).
-* `Global.Licenses`, `Datastore.Browse`, `StorageProfile.View` and `Cns.Searchable` are
-  tolerated: they only *read* (the first two fill vLicense and vFileInfo).
+* privileges beyond the Read-only role (an administrator account, for example) are
+  listed in the debug log for the record; the collection goes ahead as usual (since
+  1.5.0 there is no warning and nothing to override; `--allow-write-privileges` is still
+  accepted and does nothing).
+* `Global.Licenses` and `Datastore.Browse` fill vLicense and vFileInfo.
 * no `System.Read` on the root → warning: the export would be incomplete.
 
 The Supervisor and VPC sheets need nothing more: the vCenter APIs behind them ask for
@@ -229,7 +275,7 @@ With the Read-only role, **vLicense** and *Assigned License(s)* stay empty
 (they need `Global.Licenses`) and **vFileInfo** stays empty (it needs `Datastore.Browse`
 and `--get-file-info`).
 
-Run `veat-collector check -i vcenters.csv` to test reachability, login and privileges of
+Run `veat-collector check -i vcenters.csv` to test reachability, login and visibility of
 every vCenter without collecting anything.
 
 ## Collecting
@@ -255,10 +301,11 @@ veat-collector collect -i /etc/veat-collector/vcenters.csv -o /var/lib/veat-coll
 | `--vm-batch`, `--vm-parallel` | 100, 4 | VMs per request and requests in flight per vCenter. |
 | `--upload NAME` | – | Upload each vCenter's collection (one ZIP) to this destination as soon as it is collected; repeatable. See *Uploads to Box or Google Drive*. |
 | `--destinations FILE` | `/var/lib/veat-collector/destinations.json` | Where the destinations set up on the web page are kept. |
+| `--keep N` | 0 (all) | Retention: after each vCenter, keep its newest N collections; older ones are deleted, and their ZIPs in the `--upload` destinations moved to the trash. See *Retention*. |
 | `-q, --quiet` | off | Only warnings, errors and the summary on screen (the debug logs are always complete). |
 
 Exit code: `0` all vCenters collected (and uploaded), `2` at least one failed (or an
-upload failed), `1` invalid input, `130` stopped. Ctrl+C (or SIGTERM) stops cleanly: requests in flight finish, every vCenter
+upload or retention failed), `1` invalid input, `130` stopped. Ctrl+C (or SIGTERM) stops cleanly: requests in flight finish, every vCenter
 session is logged out, and unfinished vCenters keep no partial files; a second Ctrl+C
 exits at once.
 
@@ -288,7 +335,7 @@ in plain words, for example:
 * `cannot resolve vc01: add the vCenter IP address to the CSV 'ip' column or fix DNS on this machine`
 * `connection refused by vc01:443: check the address and that port 443 is open`
 * `Login failed: … (InvalidLogin) — incorrect user name or password (or the account is locked/expired)`
-* `the account is not read-only: it holds 475 privilege(s) beyond the Read-only role (…)`
+* `retention: keeps the newest 4: Google Drive 'Archive': … (moving files to the trash in a Shared Drive needs the Content manager role for the service account)`
 * `VM web01 (vm-123) could not be read and is missing from the export: …` (one bad VM never
   loses the rest: a failing batch is retried VM by VM)
 
@@ -404,8 +451,8 @@ Rust 1.97 and zig as linker (`--glibc217`) so that it runs on glibc 2.17 and new
 | --- | --- |
 | `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (38 sheets: 27 inventory sheets and 11 Supervisor/VPC sheets). |
 | `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS_csv/VEAT-Collector_tab<sheet>.csv` | With `--csv`: one CSV per sheet (1.0.0 wrote them to `csv/`). |
-| `veat-collector-debug.log` | Debug log (appended on every run). |
-| `collection-summary.json` | Status, counts, timings, warnings, account, privilege verdict. |
+| `veat-collector-debug.log` | Debug log (appended on every run, uploads and retention included). |
+| `collection-summary.json` | Status, counts, timings, warnings, account and whether it has the Read-only role. |
 
 Workbooks and CSV folders are written as `*.partial` and renamed when complete, so a file
 named `.xlsx` (or a folder named `_csv`) is always whole.

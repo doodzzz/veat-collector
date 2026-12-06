@@ -1330,8 +1330,7 @@ mod tests {
 
     #[test]
     fn rows_match_headers() {
-        let mut w = Wcp::default();
-        w.clusters = vec![json!({"cluster": "domain-c8", "cluster_name": "C1", "config_status": "ERROR", "kubernetes_status": "READY"})];
+        let mut w = Wcp { clusters: vec![json!({"cluster": "domain-c8", "cluster_name": "C1", "config_status": "ERROR", "kubernetes_status": "READY"})], ..Default::default() };
         w.cluster_info.insert(
             "domain-c8".into(),
             json!({"api_server_management_endpoint": "192.168.1.5", "api_servers": ["192.168.1.6"],
