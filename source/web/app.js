@@ -381,6 +381,7 @@ async function pageExports(el) {
         <div class="stat"><div class="k">Last collection</div><div class="v sm">${statusHtml(s.status)}</div></div>
         <div class="stat"><div class="k">VMs</div><div class="v">${s.vms ?? ''}</div></div>
         <div class="stat"><div class="k">Hosts</div><div class="v">${s.hosts ?? ''}</div></div>
+        ${s.gpus != null ? `<div class="stat"><div class="k">GPUs</div><div class="v">${s.gpus}</div></div>` : ''}
         <div class="stat"><div class="k">Clusters / datastores</div><div class="v">${s.clusters ?? ''} / ${s.datastores ?? ''}</div></div>
         <div class="stat"><div class="k">Duration</div><div class="v">${fmtDur(s.seconds)}</div></div>
         <div class="stat wide"><div class="k">vCenter</div><div class="v sm">${esc(s.vcenter_version || s.vcenter || '')}<div class="muted small">${esc(s.user || '')}${s.read_only === true ? ' · Read-only role' : ''}${s.anonymized ? ' · anonymized' : ''}</div></div></div>

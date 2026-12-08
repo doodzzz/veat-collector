@@ -1,7 +1,9 @@
-//! Host tabs: vHost, vHBA, vNIC, vSwitch, vPort, vSC_VMK, vMultiPath (+ host health).
+//! Host tabs: vHost, vHBA, vNIC, vSwitch, vPort, vSC_VMK, vMultiPath (+ host health), and the
+//! host side of vHostGPU (finished after the VM pass, see `gpu`).
 
 use crate::anon::Anon;
 use crate::cell::Cell;
+use crate::gpu;
 use crate::health::{Health, Thresholds};
 use crate::inv::{sort_key, Inv};
 use crate::schema::{Dynamic, Sheet};
@@ -25,6 +27,10 @@ pub struct HostOut {
     /// (host id, port group name) -> vSwitch name (for vNetwork "Switch").
     pub pg_switch: HashMap<(String, String), String>,
     pub count: usize,
+    /// vHostGPU rows waiting for the VMs that use each GPU through passthrough.
+    pub gpus: Vec<gpu::HostGpu>,
+    /// Host GPUs for the VM pass (vVMGPU).
+    pub gpu_index: gpu::GpuIndex,
 }
 
 pub fn host_paths(api: &str) -> Vec<&'static str> {
@@ -51,9 +57,19 @@ pub fn host_paths(api: &str) -> Vec<&'static str> {
         "configManager.advancedOption",
         "configIssue",
     ];
+    if api_at_least(api, "4.0") {
+        p.push("config.pciPassthruInfo");
+    }
+    if api_at_least(api, "5.5") {
+        p.push("config.graphicsInfo");
+    }
     if api_at_least(api, "6.0") {
         p.push("config.domainList");
         p.push("configManager.certificateManager");
+        p.push("config.sharedPassthruGpuTypes");
+    }
+    if api_at_least(api, "6.5") {
+        p.push("config.graphicsConfig");
     }
     if api_at_least(api, "6.7") {
         p.push("complianceCheckState");
@@ -396,6 +412,7 @@ pub async fn collect_hosts(
         }
 
         // ---- vNIC ----
+        let pci = gpu::pci_map(hwf);
         let mut pnic_switch: HashMap<String, (String, String)> = HashMap::new(); // pnic key -> (switch, uplink port)
         if let Some(n) = net {
             for vs in n.all("vswitch") {
@@ -429,9 +446,14 @@ pub async fn collect_hosts(
             r.push(Cell::from(up));
             r.push(Cell::txt(p.s("pci")));
             r.push(Cell::bool(p.b("wakeOnLanSupported")));
+            r.extend(gpu::pci_cells(p.s("pci").and_then(|x| pci.get(&gpu::norm_pci(x)).copied())));
             r.extend(sdk.iter().cloned());
             out.nic.push((format!("{sk}\u{0}{i:06}"), r));
         }
+
+        // ---- vHostGPU (the VMs using each GPU are added after the VM pass) ----
+        let gpus = gpu::host_gpus(h, inv, &loc, &sk, &sdk, &mut out.gpu_index);
+        out.gpus.extend(gpus);
 
         // ---- vSwitch / vPort ----
         if let Some(n) = net {

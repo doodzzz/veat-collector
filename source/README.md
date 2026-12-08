@@ -1,9 +1,16 @@
-# VEAT Collector 1.5.0
+# VEAT Collector 1.6.0
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
 one, an **inventory workbook in the layout VEAT imports**
 (`VEAT-Collector_export_all_<date>.xlsx`). Written in Rust; one self-contained binary for
 Photon OS (no Python, no OpenSSL, no Windows).
+
+Since 1.6.0: **GPUs** — two new sheets, `vHostGPU` (every physical GPU of every host:
+model, vendor, PCI IDs, memory, graphics mode, passthrough, SR-IOV, vGPU profiles and the
+VMs using it) and `vVMGPU` (every GPU of every VM: vGPU profile, DirectPath I/O, Dynamic
+DirectPath I/O, 3D graphics on the host GPU) — and the **physical NIC model** on vNIC
+(model, vendor and the VID/DID/SVID/SSID PCI IDs used for compatibility checks). See
+*GPUs and adapter models* below.
 
 Since 1.5.0: **retention** on schedules and collections (keep the newest N collections of
 each vCenter; older ones are deleted here and their uploaded ZIPs moved to the Box or
@@ -342,6 +349,36 @@ in plain words, for example:
 For support, `VEAT_COLLECTOR_TRACE=1 veat-collector collect …` also writes the raw SOAP
 responses (never the requests, which carry the password) into the debug log.
 
+## GPUs and adapter models
+
+Collected on every run from what vCenter already knows about the hosts' PCI devices; no
+option, nothing extra to grant (the Read-only role is enough). The sheets are empty when
+there are no GPUs.
+
+| Sheet | One row per | Columns |
+| --- | --- | --- |
+| `vHostGPU` | physical GPU of a host | Host, datacenter, cluster, PCI address, model, vendor, VID/DID/SVID/SSID, graphics type (Basic, Shared, Shared Direct, Direct) and the configured type, memory, passthrough capable/enabled/active, SR-IOV virtual functions, number and names of the VMs using it, assignment policy (Performance or Consolidation) and the host's vGPU profiles |
+| `vVMGPU` | GPU device of a VM | VM columns, device, type (`vGPU`, `DirectPath I/O`, `Dynamic DirectPath I/O`, `Shared graphics (vSGA)`), vGPU profile, model, vendor, VID/DID, PCI address, Dynamic DirectPath custom label, vGPU vMotion support, 3D renderer, graphics memory, then the usual VM tail (annotation, datacenter, cluster, host, folder, OS, ids) |
+
+* A host GPU is a display controller from NVIDIA, AMD or Intel, or any device the host
+  lists as a graphics device. The management controller's VGA (Matrox, ASPEED …) and a
+  nested host's virtual SVGA are left out.
+* The SR-IOV virtual functions of a GPU (vGPU on Ampere and later) are counted in
+  `SR-IOV VFs`, not listed as GPUs of their own.
+* `VMs` joins the VMs using shared graphics or vGPU on the GPU (as the host reports them,
+  so running VMs) and the VMs holding it through DirectPath I/O (configured VMs on that
+  host; for Dynamic DirectPath I/O, running VMs it is assigned to).
+* A vGPU is placed on the GPU the host lists the VM under; a powered-off vGPU VM shows its
+  profile but no GPU. DirectPath I/O devices that are not GPUs (a NIC, an NVMe) are not
+  listed in vVMGPU. 3D graphics count as `Shared graphics (vSGA)` when the renderer is
+  *Hardware*, or *Automatic* on a VM the host lists on a GPU.
+* vNIC gains `Model`, `Vendor`, `VID`, `DID`, `SVID` and `SSID` before the VI SDK columns:
+  the physical adapter behind each vmnic (for example `Ethernet Controller X710 for
+  10GbE SFP+`, `Intel(R)`, `8086`, `1572`), matched by PCI address. PCI IDs are four
+  lower-case hex digits, as in the Broadcom Compatibility Guide.
+* With `--anonymize`, host and VM names on these sheets are pseudonymized like
+  everywhere else (the `VMs` column too); models and PCI IDs are not.
+
 ## Supervisors and VPCs
 
 The collector reads these from **vCenter's own vSphere Automation REST API**, in the same
@@ -382,7 +419,7 @@ or to NSX, and nothing is changed.
 | --- | --- | --- |
 | VM names | `vm-<12 hex>` | VM name everywhere, the VM's DNS name, VM folder and file names inside datastore paths (`Path`, disk paths, snapshot files, vFileInfo), vHealth. A VMware Cloud Director suffix ` (uuid)` is kept, so VEAT's VCD view still works. |
 | VM IP addresses | prefix-preserving pseudo addresses | `Primary IP Address`, vNetwork IPv4/IPv6 |
-| ESX host names | `esx-<12 hex>` (an IP used as a name is mapped like an IP) | every Host column, standalone-host names in resource pool paths, datastore host lists, dvSwitch members, vMultiPath, vHealth |
+| ESX host names | `esx-<12 hex>` (an IP used as a name is mapped like an IP) | every Host column, standalone-host names in resource pool paths, datastore host lists, dvSwitch members, vMultiPath, vHostGPU, vHealth |
 | ESX IP addresses | prefix-preserving pseudo addresses | vSC_VMK IP, IPv6 and gateways |
 | Supervisor addresses | prefix-preserving pseudo addresses; a DNS name becomes `sv-<12 hex>` (ports and `https://` are kept) | vSupervisor API endpoint, API server management and cluster endpoints, API server DNS names, API servers, control plane starting IP, gateway and floating IP |
 
@@ -411,8 +448,10 @@ categories as extra columns in their expected places, native number/date/boolean
 the expected units (MiB, MHz, integer MiB and %) and value conventions (resource-pool and
 folder paths, `vmx-<n>` written as a number, `Anti Affinity`, `-1` for unlimited,
 templates excluded from host VM counts …) and a `vMetaData` sheet that names
-VEAT-Collector and its version. The eleven Supervisor and VPC sheets sit between
-`vFileInfo` and `vHealth`; importers that do not know them skip them. VEAT 1.5.0 reads the
+VEAT-Collector and its version. The two GPU sheets and the eleven Supervisor and VPC
+sheets sit between `vFileInfo` and `vHealth`, and vNIC has six columns more (adapter model,
+vendor and PCI IDs, before the VI SDK columns); importers that do not know them skip them
+(VEAT ignores unknown sheets and columns). VEAT 1.5.0 reads the
 workbook and a ZIP of the `VEAT-Collector_tab<sheet>.csv` files, and shows the collector
 version (tested). VEAT 1.4.0 reads the workbook too, but shows no tool version and does
 not recognise the CSV file names.
@@ -427,8 +466,10 @@ veat-collector compare <reference-export>.xlsx <collector-export>.xlsx --values
 ```
 
 It reports missing/extra/misordered columns per sheet and, with `--values`, every column
-whose values differ (live counters such as CPU usage are ignored). Send the report and
-the layout can be aligned in a point release.
+whose values differ (live counters such as CPU usage are ignored). The collector's own
+additions (the GPU and Supervisor/VPC sheets, vNIC's model and PCI ID columns) are listed
+but not counted as differences. Send the report and the layout can be aligned in a point
+release.
 
 ## Rebuilding from source (optional)
 
@@ -449,7 +490,7 @@ Rust 1.97 and zig as linker (`--glibc217`) so that it runs on glibc 2.17 and new
 
 | File | Content |
 | --- | --- |
-| `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (38 sheets: 27 inventory sheets and 11 Supervisor/VPC sheets). |
+| `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (40 sheets: 27 inventory sheets, 2 GPU sheets and 11 Supervisor/VPC sheets). |
 | `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS_csv/VEAT-Collector_tab<sheet>.csv` | With `--csv`: one CSV per sheet (1.0.0 wrote them to `csv/`). |
 | `veat-collector-debug.log` | Debug log (appended on every run, uploads and retention included). |
 | `collection-summary.json` | Status, counts, timings, warnings, account and whether it has the Read-only role. |

@@ -38,6 +38,8 @@ pub enum Sheet {
     VMultiPath,
     VLicense,
     VFileInfo,
+    VHostGpu,
+    VVmGpu,
     VSupervisor,
     VSupervisorNet,
     VSupervisorService,
@@ -53,7 +55,7 @@ pub enum Sheet {
     VMetaData,
 }
 
-pub const ALL: [Sheet; 38] = [
+pub const ALL: [Sheet; 40] = [
     Sheet::VInfo,
     Sheet::VCpu,
     Sheet::VMemory,
@@ -79,6 +81,8 @@ pub const ALL: [Sheet; 38] = [
     Sheet::VMultiPath,
     Sheet::VLicense,
     Sheet::VFileInfo,
+    Sheet::VHostGpu,
+    Sheet::VVmGpu,
     Sheet::VSupervisor,
     Sheet::VSupervisorNet,
     Sheet::VSupervisorService,
@@ -125,6 +129,8 @@ impl Sheet {
             Sheet::VMultiPath => "vMultiPath",
             Sheet::VLicense => "vLicense",
             Sheet::VFileInfo => "vFileInfo",
+            Sheet::VHostGpu => "vHostGPU",
+            Sheet::VVmGpu => "vVMGPU",
             Sheet::VSupervisor => "vSupervisor",
             Sheet::VSupervisorNet => "vSupervisorNet",
             Sheet::VSupervisorService => "vSupervisorService",
@@ -358,7 +364,7 @@ pub fn headers(sheet: Sheet, d: &Dynamic) -> Vec<String> {
         ]),
         Sheet::VNic => v(&[
             "Host", "Datacenter", "Cluster", "Network Device", "Driver", "Speed", "Duplex", "MAC", "Switch", "Uplink port", "PCI",
-            "WakeOn", "VI SDK Server", "VI SDK UUID",
+            "WakeOn", "Model", "Vendor", "VID", "DID", "SVID", "SSID", "VI SDK Server", "VI SDK UUID",
         ]),
         Sheet::VSwitch => v(&[
             "Host", "Datacenter", "Cluster", "Switch", "# Ports", "Free Ports", "Promiscuous Mode", "Mac Changes",
@@ -429,6 +435,24 @@ pub fn headers(sheet: Sheet, d: &Dynamic) -> Vec<String> {
             "Friendly Path Name", "File Name", "File Type", "File Size in bytes", "Path", "Internal Sort Column", "VI SDK Server",
             "VI SDK UUID",
         ]),
+        Sheet::VHostGpu => {
+            let mut h = v(&[
+                "Host", "Datacenter", "Cluster", "PCI", "Model", "Vendor", "VID", "DID", "SVID", "SSID", "Graphics type",
+                "Configured type", "Memory MiB", "Passthrough capable", "Passthrough enabled", "Passthrough active", "SR-IOV VFs",
+                "# VMs", "VMs", "Assignment policy", "Host vGPU profiles",
+            ]);
+            h.extend(sdk());
+            h
+        }
+        Sheet::VVmGpu => {
+            let mut h = v(&VM_HEAD);
+            h.extend(v(&[
+                "Device", "Type", "vGPU profile", "Model", "Vendor", "VID", "DID", "PCI", "Custom label", "vMotion supported",
+                "3D renderer", "Graphics memory MiB",
+            ]));
+            h.extend(vm_tail(d, false, false));
+            h
+        }
         Sheet::VSupervisor => {
             let mut h = v(&[
                 "Supervisor", "Supervisor ID", "Config status", "Kubernetes status", "Kubernetes version", "Available versions",

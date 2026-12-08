@@ -8,6 +8,7 @@ mod compare;
 mod defaults;
 mod events;
 mod fileinfo;
+mod gpu;
 mod health;
 mod hostrows;
 mod input;
@@ -477,7 +478,7 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
     let sum_csv = a.output.join(format!("veat-collector-summary_{stamp}.csv"));
     {
         let mut w = csv::Writer::from_path(&sum_csv)?;
-        w.write_record(["vcenter", "ip", "status", "vms", "hosts", "clusters", "datastores", "seconds", "user", "read_only", "version", "export", "debug_log", "message", "warnings", "uploads", "retention"])?;
+        w.write_record(["vcenter", "ip", "status", "vms", "hosts", "gpus", "clusters", "datastores", "seconds", "user", "read_only", "version", "export", "debug_log", "message", "warnings", "uploads", "retention"])?;
         for r in &results {
             w.write_record([
                 r.vcenter.clone(),
@@ -485,6 +486,7 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
                 r.status.clone(),
                 r.vms.to_string(),
                 r.hosts.to_string(),
+                r.gpus.to_string(),
                 r.clusters.to_string(),
                 r.datastores.to_string(),
                 format!("{:.1}", r.seconds),

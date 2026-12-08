@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.6.0 (2026-12-08)
+
+GPUs as a new category, and the physical NIC model.
+
+- **vHostGPU** (new sheet): every physical GPU of every host — PCI address, model, vendor,
+  VID/DID/SVID/SSID, active and configured graphics type (Basic, Shared, Shared Direct,
+  Direct), memory, passthrough capable/enabled/active, SR-IOV virtual functions, the VMs
+  using it and their number, assignment policy and the host's vGPU profiles. NVIDIA, AMD
+  and Intel display controllers and every host graphics device; management-controller VGA
+  and virtual SVGA are left out, SR-IOV virtual functions are folded into their GPU.
+- **vVMGPU** (new sheet): every GPU of every VM — vGPU (profile, vMotion support, the GPU
+  it runs on), DirectPath I/O, Dynamic DirectPath I/O (allowed device, custom label,
+  assigned address) and 3D graphics on the host GPU (vSGA: renderer, graphics memory),
+  with the usual VM columns. DirectPath I/O devices that are not GPUs are not listed.
+- **vNIC**: `Model`, `Vendor`, `VID`, `DID`, `SVID`, `SSID` of the physical adapter behind
+  each vmnic (from the host's PCI devices), before the VI SDK columns. VEAT ignores columns
+  it does not know, and `compare` lists them as collector additions, not differences.
+- Always collected: four small host properties more (`config.graphicsInfo`,
+  `config.graphicsConfig`, `config.pciPassthruInfo`, `config.sharedPassthruGpuTypes`,
+  each only from the vSphere release that has it); nothing to enable, Read-only is enough.
+- 40 sheets in all. `collection-summary.json` and the run summary CSV have a `gpus` count;
+  the vCenter folder page on the web shows it. Host and VM names on the GPU sheets follow
+  `--anonymize`.
+
 ## 1.5.0 (2026-12-07)
 
 Retention, deleting exports, and no more complaints about accounts beyond Read-only.

@@ -2,7 +2,7 @@
 
 Generated from `veat-collector layout`. `<custom attributes>` and `<tag categories>` expand to one column per custom attribute / tag category present in the vCenter (none when excluded or absent). Sheets appear in this order; the file is named `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet in `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS_csv/`). Header row bold, frozen header row and first column, auto-filter on every sheet; numbers, booleans and dates are native cells (dates formatted `yyyy/mm/dd hh:mm:ss`).
 
-The inventory sheets (vInfo to vFileInfo, vHealth and vMetaData) are the layout VEAT imports: sheet names, column names, order, units and value conventions are fixed so that VEAT reads the workbook without changes. The Supervisor and VPC sheets (vSupervisor to vIPBlock, since 1.3.0) come from vCenter's vSphere Automation REST API; they are empty when the vCenter has no Supervisor or NSX VPCs, or is too old for the API (see each sheet). Importers that do not know them skip them.
+The inventory sheets (vInfo to vFileInfo, vHealth and vMetaData) are the layout VEAT imports: sheet names, column names, order, units and value conventions are fixed so that VEAT reads the workbook without changes. The GPU sheets (vHostGPU and vVMGPU, since 1.6.0) come from the hosts' PCI devices and graphics configuration and the VMs' devices; they are empty when there are no GPUs. vNIC has six columns more since 1.6.0 (adapter model, vendor and PCI IDs, before the VI SDK columns). The Supervisor and VPC sheets (vSupervisor to vIPBlock, since 1.3.0) come from vCenter's vSphere Automation REST API; they are empty when the vCenter has no Supervisor or NSX VPCs, or is too old for the API (see each sheet). Importers that do not know them skip them.
 
 ## vInfo
 
@@ -94,7 +94,9 @@ Every resource pool including each cluster's root `Resources`, then vApps. `# VM
 
 ## vNIC
 
-14 columns: `Host` · `Datacenter` · `Cluster` · `Network Device` · `Driver` · `Speed` · `Duplex` · `MAC` · `Switch` · `Uplink port` · `PCI` · `WakeOn` · `VI SDK Server` · `VI SDK UUID`
+20 columns: `Host` · `Datacenter` · `Cluster` · `Network Device` · `Driver` · `Speed` · `Duplex` · `MAC` · `Switch` · `Uplink port` · `PCI` · `WakeOn` · `Model` · `Vendor` · `VID` · `DID` · `SVID` · `SSID` · `VI SDK Server` · `VI SDK UUID`
+
+`Model`, `Vendor`, `VID`, `DID`, `SVID` and `SSID` (since 1.6.0) describe the physical adapter: the host PCI device at the NIC's `PCI` address. PCI IDs are four lower-case hex digits (as in the Broadcom Compatibility Guide); empty when the host does not list the device.
 
 ## vSwitch
 
@@ -147,6 +149,18 @@ Needs `Global.Licenses`; empty with the Read-only role.
 8 columns: `Friendly Path Name` · `File Name` · `File Type` · `File Size in bytes` · `Path` · `Internal Sort Column` · `VI SDK Server` · `VI SDK UUID`
 
 Only with `--get-file-info` (needs `Datastore.Browse`). `Friendly Path Name` = `Path` = `[ds] folder/`, `Internal Sort Column` = path + file name, `File Type` = the vSphere FileInfo subclass.
+
+## vHostGPU
+
+23 columns: `Host` · `Datacenter` · `Cluster` · `PCI` · `Model` · `Vendor` · `VID` · `DID` · `SVID` · `SSID` · `Graphics type` · `Configured type` · `Memory MiB` · `Passthrough capable` · `Passthrough enabled` · `Passthrough active` · `SR-IOV VFs` · `# VMs` · `VMs` · `Assignment policy` · `Host vGPU profiles` · `VI SDK Server` · `VI SDK UUID`
+
+Since 1.6.0. One row per physical GPU of a host, sorted by host and PCI address: display controllers from NVIDIA, AMD or Intel in `hardware.pciDevice`, and every device in the host's graphics information (`config.graphicsInfo`). Management-controller VGA (Matrox, ASPEED …) and virtual SVGA are left out. SR-IOV virtual functions (same IDs on the same bus) are folded into the GPU's row; `SR-IOV VFs` is the number the GPU reports when SR-IOV is enabled, else the functions found. `Graphics type` is the active mode from the graphics information (`Basic`, `Shared` = vSGA, `Shared Direct` = vGPU, `Direct`); `Configured type` the device's setting in `config.graphicsConfig` or the host default; both empty for a GPU that is only used for passthrough. `Memory MiB` from the graphics information. Passthrough columns from `config.pciPassthruInfo`. `VMs`: the VMs the graphics information lists on the GPU (shared graphics and vGPU, running VMs) plus the VMs holding it through DirectPath I/O (configured on that host) or Dynamic DirectPath I/O (running, assigned to it), sorted, `# VMs` their number. `Assignment policy` (`Performance` or `Consolidation`) and `Host vGPU profiles` (`config.sharedPassthruGpuTypes`, host-wide) only on graphics devices. With `--anonymize`, `Host` and `VMs` are pseudonymized.
+
+## vVMGPU
+
+29 columns: `VM` · `Powerstate` · `Template` · `SRM Placeholder` · `Device` · `Type` · `vGPU profile` · `Model` · `Vendor` · `VID` · `DID` · `PCI` · `Custom label` · `vMotion supported` · `3D renderer` · `Graphics memory MiB` · `Annotation` · `<custom attributes>` · `Datacenter` · `Cluster` · `Host` · `Folder` · `OS according to the configuration file` · `OS according to the VMware Tools` · `VM ID` · `VM UUID` · `<tag categories>` · `VI SDK Server` · `VI SDK UUID`
+
+Since 1.6.0. One row per GPU device of a VM, in VM name order: PCI passthrough devices with a vGPU profile (`vGPU`), DirectPath I/O (`DirectPath I/O`; only when the device is a GPU of the VM's host, or an NVIDIA/AMD device) and Dynamic DirectPath I/O (`Dynamic DirectPath I/O`; when an allowed device is a known GPU model or NVIDIA/AMD), and a 3D video card that uses the host GPU (`Shared graphics (vSGA)`: renderer *Hardware*, or *Automatic* on a VM the host lists on a GPU, and no vGPU). `Model`, `Vendor`, `VID`, `DID` from the host GPU (vGPU: the GPU the host lists the VM on, so empty for a powered-off VM; DirectPath I/O: the backing's PCI address on the VM's host; Dynamic: the allowed device IDs). `PCI` = that address (Dynamic: the assigned address while running). `Custom label` for Dynamic DirectPath I/O, `vMotion supported` for vGPU, `3D renderer` and `Graphics memory MiB` for vSGA.
 
 ## vSupervisor
 

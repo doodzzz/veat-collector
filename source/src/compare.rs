@@ -61,6 +61,11 @@ fn key_columns(sheet: &str) -> &'static [&'static str] {
     }
 }
 
+/// Columns the collector adds to a reference sheet on purpose (reported, not counted as differences).
+fn addition(sheet: &str, col: &str) -> bool {
+    sheet == "vNIC" && matches!(col, "Model" | "Vendor" | "VID" | "DID" | "SVID" | "SSID")
+}
+
 /// Columns whose values legitimately differ between two collections taken at different times.
 fn volatile(col: &str) -> bool {
     matches!(
@@ -97,12 +102,16 @@ pub fn run(rv: &Path, ours: &Path, values: bool) -> Result<i32> {
             continue;
         };
         let missing: Vec<&String> = ha.iter().filter(|h| !hb.contains(h)).collect();
-        let extra: Vec<&String> = hb.iter().filter(|h| !ha.contains(h)).collect();
+        let added: Vec<&String> = hb.iter().filter(|h| !ha.contains(h) && addition(name, h)).collect();
+        let extra: Vec<&String> = hb.iter().filter(|h| !ha.contains(h) && !addition(name, h)).collect();
         let common_a: Vec<&String> = ha.iter().filter(|h| hb.contains(h)).collect();
         let common_b: Vec<&String> = hb.iter().filter(|h| ha.contains(h)).collect();
         let order_ok = common_a == common_b;
         let status = if missing.is_empty() && extra.is_empty() && order_ok { "headers identical" } else { "headers DIFFER" };
         println!("[{name}] {status}; rows: reference {} / collector {}", ra.len(), rb.len());
+        if !added.is_empty() {
+            println!("    collector additions (not a difference): {}", added.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" | "));
+        }
         if !missing.is_empty() {
             problems += 1;
             println!("    columns only in the reference: {}", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" | "));
@@ -163,9 +172,13 @@ pub fn run(rv: &Path, ours: &Path, values: bool) -> Result<i32> {
     }
     for name in b.keys() {
         if !a.contains_key(name) {
-            let sv = crate::schema::ALL.iter().position(|s| s.name() == name).is_some_and(|i| i >= crate::schema::Sheet::VSupervisor.idx() && i <= crate::schema::Sheet::VIpBlock.idx());
+            let pos = crate::schema::ALL.iter().position(|s| s.name() == name);
+            let sv = pos.is_some_and(|i| i >= crate::schema::Sheet::VSupervisor.idx() && i <= crate::schema::Sheet::VIpBlock.idx());
+            let gpu = pos.is_some_and(|i| i == crate::schema::Sheet::VHostGpu.idx() || i == crate::schema::Sheet::VVmGpu.idx());
             if sv {
                 println!("[{name}] only in the collector export (Supervisor/VPC sheet, not a difference)");
+            } else if gpu {
+                println!("[{name}] only in the collector export (GPU sheet, not a difference)");
             } else {
                 println!("[{name}] only in the collector export");
             }

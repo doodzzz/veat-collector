@@ -4,6 +4,7 @@ use crate::anon::Anon;
 use crate::cell::Cell;
 use crate::events::{self, or_cancel};
 use crate::fileinfo;
+use crate::gpu;
 use crate::health::{Health, Thresholds};
 use crate::hostrows::{self, Rows};
 use crate::input::Target;
@@ -55,6 +56,8 @@ pub struct Outcome {
     pub read_only: Option<bool>,
     pub vms: usize,
     pub hosts: usize,
+    /// Physical GPUs (vHostGPU rows).
+    pub gpus: usize,
     pub clusters: usize,
     pub datastores: usize,
     pub seconds: f64,
@@ -349,13 +352,14 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
             .await
             .context("cannot read ESX hosts")?;
         out.hosts = hosts.count;
-        log.info(format!("hosts: {} read ({} ms)", hosts.count, th.elapsed().as_millis()));
+        log.info(format!("hosts: {} read, {} GPU(s) ({} ms)", hosts.count, hosts.gpus.len(), th.elapsed().as_millis()));
 
         // 8. VMs, streamed in name order.
         events::progress(&vc, "vms", 0, inv.vms.len());
         let tv = Instant::now();
         let mut vm_files: HashSet<String> = HashSet::new();
-        let written = stream_vms(&vim, &vc, &inv, &d, &hosts.pg_switch, o, &mut book, &mut health, &mut vm_files, &log, out).await?;
+        let (written, gpu_users) =
+            stream_vms(&vim, &vc, &inv, &d, &hosts.pg_switch, &hosts.gpu_index, o, &mut book, &mut health, &mut vm_files, &log, out).await?;
         log.info(format!("VMs: {written} written ({} ms)", tv.elapsed().as_millis()));
         // vHealth lists VM findings first, then hosts, clusters and datastores.
         health.rows.extend(host_health.rows);
@@ -388,6 +392,8 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
             log.info(format!("vFileInfo: {} files ({} ms)", rows.len(), tf.elapsed().as_millis()));
             put(&mut book, Sheet::VFileInfo, rows)?;
         }
+        out.gpus = hosts.gpus.len();
+        put(&mut book, Sheet::VHostGpu, gpu::host_rows(hosts.gpus, &gpu_users))?;
         let wr = wcp::rows(&wcp_data, &inv, o.anon.as_deref(), &mut health);
         put(&mut book, Sheet::VSupervisor, wr.supervisor)?;
         put(&mut book, Sheet::VSupervisorNet, wr.network)?;
@@ -483,14 +489,23 @@ async fn stream_vms(
     inv: &Inv,
     d: &Dynamic,
     pg_switch: &HashMap<(String, String), String>,
+    gpus: &gpu::GpuIndex,
     o: &Opts,
     book: &mut Book,
     health: &mut Health,
     vm_files: &mut HashSet<String>,
     log: &Log,
     out: &mut Outcome,
-) -> Result<usize> {
-    let ctx = VmCtx { inv, anon: o.anon.as_deref(), dynamic: d, host_pg_switch: pg_switch, thresholds: &o.thresholds };
+) -> Result<(usize, HashMap<(String, String), Vec<String>>)> {
+    let ctx = VmCtx {
+        inv,
+        anon: o.anon.as_deref(),
+        dynamic: d,
+        host_pg_switch: pg_switch,
+        thresholds: &o.thresholds,
+        gpus,
+        gpu_users: Default::default(),
+    };
     let ids: Vec<MoRef> = inv.vms.iter().map(|v| MoRef::new("VirtualMachine", &v.id)).collect();
     let batches: Vec<Vec<MoRef>> = ids.chunks(o.vm_batch.max(1)).map(|c| c.to_vec()).collect();
     let total_batches = batches.len();
@@ -557,5 +572,5 @@ async fn stream_vms(
             last_report = Instant::now();
         }
     }
-    Ok(written)
+    Ok((written, ctx.gpu_users.into_inner()))
 }

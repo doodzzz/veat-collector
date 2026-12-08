@@ -1,5 +1,5 @@
 //! Per-VM tabs: vInfo, vCPU, vMemory, vDisk, vPartition, vNetwork, vCD, vUSB,
-//! vSnapshot, vTools — plus the VM-level vHealth checks.
+//! vSnapshot, vTools, vVMGPU — plus the VM-level vHealth checks.
 
 use crate::anon::Anon;
 use crate::cell::Cell;
@@ -41,6 +41,10 @@ pub struct VmCtx<'a> {
     /// (host id, port group name) -> standard vSwitch name
     pub host_pg_switch: &'a HashMap<(String, String), String>,
     pub thresholds: &'a Thresholds,
+    /// Host GPUs (vVMGPU model names, vGPU placement).
+    pub gpus: &'a crate::gpu::GpuIndex,
+    /// (host id, PCI address) -> VMs holding that GPU through DirectPath I/O (for vHostGPU).
+    pub gpu_users: std::cell::RefCell<HashMap<(String, String), Vec<String>>>,
 }
 
 struct Common {
@@ -611,6 +615,17 @@ pub fn write_vm(c: &VmCtx, o: &ObjectContent, vmref: usize, book: &mut Book, hea
         r.push(Cell::int(d.i("unitNumber")));
         r.extend(cm.tail_ref.iter().cloned());
         book.row(Sheet::VUsb, &r)?;
+    }
+
+    // ---- vVMGPU ------------------------------------------------------------
+    for g in crate::gpu::vm_gpus(c.gpus, &devices, id, host.as_deref(), powered == "poweredOn") {
+        let mut r = head(&cm);
+        r.extend(g.cells);
+        r.extend(cm.tail.iter().cloned());
+        book.row(Sheet::VVmGpu, &r)?;
+        if let Some(k) = g.uses {
+            c.gpu_users.borrow_mut().entry(k).or_default().push(cm.name.clone());
+        }
     }
 
     // ---- vSnapshot ---------------------------------------------------------
