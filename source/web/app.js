@@ -189,6 +189,7 @@ const NAV = [
   ['#/tools', 'two-way-arrows', 'Compare & layout'],
   ['Administration'],
   ['#/settings', 'cog', 'Settings'],
+  ['#/about', 'info-circle', 'About'],
 ];
 
 function shell(locked) {
@@ -265,6 +266,7 @@ const ROUTES = [
   [/^#\/anonymization$/, pageAnon],
   [/^#\/tools$/, pageTools],
   [/^#\/settings$/, pageSettings],
+  [/^#\/about$/, pageAbout],
 ];
 
 async function route() {
@@ -1180,6 +1182,21 @@ async function pageUploads(el) {
 }
 
 // ---------------------------------------------------------------- settings
+// ---------------------------------------------------------------- about
+async function pageAbout(el) {
+  const m = S.meta || {};
+  // The picture is shown at its own size (96 x 96), never scaled.
+  el.innerHTML = `${head('About')}
+    <div class="card narrow"><div class="card-block about">
+      <img class="about-img" src="/assets/AA2.png" width="96" height="96" alt="(Abdullah)²">
+      <div>
+        <h2 class="about-title">VEAT Collector <span class="ver">${esc(m.version || '')}</span></h2>
+        <p class="about-credit">VEAT Collector is Designed and Maintained by (Abdullah)<sup>2</sup></p>
+        <p class="muted small">Collects vCenter inventory into workbooks for VEAT, the Virtual Estate Analysis Tool. <a href="/assets/vendor/LICENSES.txt" target="_blank" rel="noopener">Third-party licenses</a></p>
+      </div>
+    </div></div>`;
+}
+
 async function pageSettings(el) {
   const s = await api('GET', '/api/settings');
   const disk = s.disk ? `${fmtSize(s.disk.free)} free of ${fmtSize(s.disk.total)}` : '';

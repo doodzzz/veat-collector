@@ -1,4 +1,4 @@
-# VEAT Collector 1.6.0
+# VEAT Collector 1.6.1
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
 one, an **inventory workbook in the layout VEAT imports**
@@ -110,6 +110,7 @@ Open `https://<server>:8443` and sign in as `admin`.
 | **Uploads** | Box and Google Drive destinations: add, test, edit, delete, with the one-time setup steps for each service. |
 | **Compare & layout** | Upload a reference export of the same vCenter and compare it with a collector export (`compare --values`); every sheet and column of the layout. |
 | **Settings** | Change the password; addresses, data folder, free space, sessions. |
+| **About** | Version, credits and the third-party licenses of the web page. |
 
 Security: HTTPS only (TLS 1.2/1.3, rustls); one administrator account (scrypt hash);
 server-side sessions in an HttpOnly, Secure, SameSite=Strict cookie that end after 30

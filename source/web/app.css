@@ -251,3 +251,10 @@ details.adv[open] > summary svg { transform: rotate(180deg); }
 .clamp2 { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .dest-table td:nth-child(3) { min-width: 11rem; }
 .dest-table td:nth-child(4) { min-width: 15rem; }
+
+/* About */
+.about { display: flex; gap: 24px; align-items: center; }
+.about-img { width: 96px; height: 96px; max-width: none; flex: none; }
+.about-title { margin: 0; font-size: 20px; line-height: 28px; }
+.about-title .ver { font-size: 13px; font-weight: 400; color: var(--v-muted); margin-left: 6px; }
+.about-credit { margin: 8px 0 6px; font-size: 15px; }

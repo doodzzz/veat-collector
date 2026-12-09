@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.1 (2026-12-09)
+
+- **About** page on the web (Administration › About): version, "VEAT Collector is Designed
+  and Maintained by (Abdullah)²" with the AA2 picture (served unchanged at 96 × 96), and a
+  link to the third-party licenses. Nothing else changes: collection, workbook and command
+  line are as in 1.6.0.
+
 ## 1.6.0 (2026-12-08)
 
 GPUs as a new category, and the physical NIC model.
