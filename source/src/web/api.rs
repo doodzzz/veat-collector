@@ -212,6 +212,7 @@ async fn meta(State(app): State<S>) -> Json<Value> {
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "sheets": schema::ALL.len(),
+        "vcd_sheets": crate::vcd::sheets::layout().len(),
         "hostname": config::hostname(),
         "server_zone": server_zone(),
         "server_offset": chrono::Local::now().format("%:z").to_string(),
@@ -755,7 +756,8 @@ async fn layout() -> Json<Value> {
         dvpg_tags: ph("<tag categories>"),
     };
     let sheets: Vec<Value> = schema::ALL.iter().map(|s| json!({"sheet": s.name(), "columns": schema::headers(*s, &d)})).collect();
-    Json(json!({"product": schema::PRODUCT, "sheets": sheets}))
+    let vcd: Vec<Value> = crate::vcd::sheets::layout().into_iter().map(|(n, h)| json!({"sheet": n, "columns": h})).collect();
+    Json(json!({"product": schema::PRODUCT, "sheets": sheets, "vcd_sheets": vcd}))
 }
 
 // ------------------------------------------------------------------ web certificate

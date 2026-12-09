@@ -4,6 +4,8 @@ Generated from `veat-collector layout`. `<custom attributes>` and `<tag categori
 
 The inventory sheets (vInfo to vFileInfo, vHealth and vMetaData) are the layout VEAT imports: sheet names, column names, order, units and value conventions are fixed so that VEAT reads the workbook without changes. The GPU sheets (vHostGPU and vVMGPU, since 1.6.0) come from the hosts' PCI devices and graphics configuration and the VMs' devices; they are empty when there are no GPUs. vNIC has six columns more since 1.6.0 (adapter model, vendor and PCI IDs, before the VI SDK columns). vHostDisk (since 1.7.0) lists each host's local disks and NVMe devices, and vHost has three memory tiering columns more since 1.7.0 (after `Memory Tiering Type`). The Supervisor and VPC sheets (vSupervisor to vIPBlock, since 1.3.0) come from vCenter's vSphere Automation REST API; they are empty when the vCenter has no Supervisor or NSX VPCs, or is too old for the API (see each sheet). Importers that do not know them skip them.
 
+A VMware Cloud Director collection (`--source vcd`, since 1.8.0) writes a different workbook; it is described at the end, under *Cloud Director workbook*.
+
 ## vInfo
 
 92 columns: `VM` · `Powerstate` · `Template` · `SRM Placeholder` · `Config status` · `DNS Name` · `Connection state` · `Guest state` · `Heartbeat` · `Consolidation Needed` · `PowerOn` · `Suspended To Memory` · `Suspend time` · `Suspend Interval` · `Creation date` · `Change Version` · `CPUs` · `Overall Cpu Readiness` · `Memory` · `Active Memory` · `NICs` · `Disks` · `Total disk capacity MiB` · `Fixed Passthru HotPlug` · `min Required EVC Mode Key` · `Latency Sensitivity` · `Op Notification Timeout` · `EnableUUID` · `CBT` · `Primary IP Address` · `Network #1` · `Network #2` · `Network #3` · `Network #4` · `Network #5` · `Network #6` · `Network #7` · `Network #8` · `Num Monitors` · `Video Ram KiB` · `Resource pool` · `Folder ID` · `Folder` · `vApp` · `DAS protection` · `FT State` · `FT Role` · `FT Latency` · `FT Bandwidth` · `FT Sec. Latency` · `Vm Failover In Progress` · `Provisioned MiB` · `In Use MiB` · `Unshared MiB` · `HA Restart Priority` · `HA Isolation Response` · `HA VM Monitoring` · `Cluster rule(s)` · `Cluster rule name(s)` · `Boot Required` · `Boot delay` · `Boot retry delay` · `Boot retry enabled` · `Boot BIOS setup` · `Reboot PowerOff` · `EFI Secure boot` · `Firmware` · `HW version` · `HW upgrade status` · `HW upgrade policy` · `HW target` · `Path` · `Log directory` · `Snapshot directory` · `Suspend directory` · `Annotation` · `<custom attributes>` · `Datacenter` · `Cluster` · `Host` · `OS according to the configuration file` · `OS according to the VMware Tools` · `Customization Info` · `Guest Detailed Data` · `VM ID` · `SMBIOS UUID` · `VM UUID` · `VI SDK Server type` · `VI SDK API Version` · `<tag categories>` · `VI SDK Server` · `VI SDK UUID`
@@ -247,3 +249,297 @@ Computed by the collector from 27 health checks (snapshots, CD-ROM/floppy connec
 4 columns: `VEAT-Collector major version` · `VEAT-Collector version` · `xlsx creation datetime` · `Server`
 
 The collector's version (e.g. `1.3` / `1.3.0`), the creation time and the server name. The workbook properties record VEAT-Collector as the author.
+
+## Cloud Director workbook (since 1.8.0)
+
+Generated from `veat-collector layout --source vcd`. A Cloud Director collection (`--source vcd`) writes `VEAT-Collector_vcd_export_YYYY-MM-DD_HH.MM.SS.xlsx` with these 48 sheets in this order (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet in `VEAT-Collector_vcd_export_YYYY-MM-DD_HH.MM.SS_csv/`). Formatting is the same as the vCenter workbook. Every sheet ends with `VCD Server`, the Cloud Director name as typed in the list. Objects are named, not shown as URNs. Rows are sorted by their first three columns, except `vcdSettings`, `vcdOrgSettings`, `vcdNatRule`, `vcdFirewallRule` and `vcdDfwRule`, which keep Cloud Director's order. VEAT does not import this workbook yet.
+
+Sizes are in MiB and frequencies in MHz, as Cloud Director reports them. Dates are in the collector's time zone. Fields that a Cloud Director release does not have stay empty.
+
+### vcdSite
+
+16 columns: `Site` · `Cloud Director version` · `API version` · `Cells` · `vCenters` · `NSX Managers` · `Provider VDCs` · `Organizations` · `Org VDCs` · `Edge gateways` · `Org VDC networks` · `vApps` · `VMs` · `Powered-on VMs` · `Collected as` · `VCD Server`
+
+One row: the Cloud Director installation (site name from the provider session), its product version, the API version the collector used, and the number of objects of each kind it read. `Collected as` is the provider account.
+
+### vcdCell
+
+6 columns: `Name` · `Primary IP` · `Active` · `Version` · `Build date` · `VCD Server`
+
+One row per cell (query service `cell`).
+
+### vcdVCenter
+
+25 columns: `Name` · `URL` · `Version` · `Enabled` · `Status` · `Listener state` · `Cluster health` · `Supported` · `Busy` · `Tenant scoped` · `Provider scoped` · `Clusters` · `VMs` · `Powered-on VMs` · `CPU total MHz` · `CPU reserved MHz` · `Memory total MiB` · `Memory reserved MiB` · `Disk MiB` · `Disk free MiB` · `Disk uncommitted MiB` · `NSX-V Manager` · `Proxy` · `UUID` · `VCD Server`
+
+One row per vCenter Server attached to Cloud Director (query `virtualCenter`, with listener state and cluster health). Capacity figures are those Cloud Director reports.
+
+### vcdNsxManager
+
+7 columns: `Name` · `URL` · `Deployment type` · `Network provider scope` · `Description` · `Id` · `VCD Server`
+
+One row per NSX Manager registered in Cloud Director.
+
+### vcdProviderVdc
+
+23 columns: `Name` · `Enabled` · `Status` · `vCenter` · `CPU allocation MHz` · `CPU limit MHz` · `CPU used MHz` · `Memory allocation MiB` · `Memory limit MiB` · `Memory used MiB` · `Storage allocation MiB` · `Storage limit MiB` · `Storage used MiB` · `Datastores` · `Storage policies` · `Resource pools` · `Org VDCs` · `Network provider` · `Compute provider scope` · `Kubernetes enabled` · `GPU enabled` · `Id` · `VCD Server`
+
+One row per provider VDC (query `providerVdc` and the provider VDC itself): allocation, limit and use of CPU, memory and storage, its datastores, storage policies and resource pools by name, and its org VDCs.
+
+### vcdPvdcStoragePolicy
+
+14 columns: `Name` · `Provider VDC` · `Enabled` · `Total MiB` · `Used MiB` · `Allocated MiB` · `Provisioned MiB` · `Requested MiB` · `IOPS limiting` · `IOPS capacity` · `IOPS allocated` · `vCenter` · `Storage policy MoRef` · `VCD Server`
+
+One row per storage policy of a provider VDC.
+
+### vcdHost
+
+11 columns: `Name` · `vCenter` · `Version` · `Connection state` · `Maintenance mode` · `Supported` · `Hung` · `Busy` · `VMs` · `State` · `VCD Server`
+
+One row per ESX host prepared for Cloud Director (query `host`). `Name` is anonymized like an ESX host name.
+
+### vcdDatastore
+
+15 columns: `Name` · `vCenter` · `Type` · `Enabled` · `Capacity MiB` · `Used MiB` · `Free %` · `Provisioned MiB` · `Requested MiB` · `Provider VDCs` · `Datastore cluster` · `IOPS capacity` · `IOPS allocated` · `MoRef` · `VCD Server`
+
+One row per datastore Cloud Director uses (query `datastore`). `Free %` is computed from capacity and use.
+
+### vcdNetworkPool
+
+10 columns: `Name` · `Type` · `Status` · `Promiscuous mode` · `Backings total` · `Backings used` · `Transport zone` · `Network provider` · `Description` · `VCD Server`
+
+One row per network pool (Geneve, VLAN, port group or VXLAN backed).
+
+### vcdExternalNetwork
+
+15 columns: `Name` · `Backing type` · `Backing` · `Network provider` · `Gateway CIDR` · `IP ranges` · `DNS` · `Total IPs` · `Used IPs` · `Dedicated organization` · `Dedicated edge gateway` · `Using IP Spaces` · `Status` · `Description` · `VCD Server`
+
+One row per external network (provider gateway or imported network): backing, gateway CIDRs and IP ranges, DNS, IP use and whether it uses IP Spaces.
+
+### vcdIpSpace
+
+17 columns: `Name` · `Type` · `Organization` · `Internal scopes` · `External scope` · `IP ranges` · `Default floating IP quota` · `Prefixes` · `Floating IPs total` · `Floating IPs allocated` · `Floating IPs used` · `Prefixes total` · `Prefixes allocated` · `Route advertisement` · `Status` · `Description` · `VCD Server`
+
+One row per IP Space (Cloud Director 10.4 and later): type (public, shared or private), owning organization, internal and external scopes, ranges and prefixes, floating IP and prefix use.
+
+### vcdEdgeCluster
+
+12 columns: `Name` · `Nodes` · `Organizations` · `Edge gateways` · `Average CPU %` · `Average memory %` · `Deployment type` · `Node type` · `NSX Manager` · `Backing id` · `Description` · `VCD Server`
+
+One row per NSX edge cluster known to Cloud Director, with its utilisation.
+
+### vcdComputePolicy
+
+20 columns: `Name` · `Type` · `Sizing only` · `vCPUs` · `Cores per socket` · `CPU speed MHz` · `Memory MiB` · `CPU reservation` · `Memory reservation` · `CPU limit MHz` · `Memory limit MiB` · `CPU shares` · `Memory shares` · `vGPU` · `vGPU profiles` · `Provider VDC policy` · `Auto-generated` · `Org VDCs` · `Description` · `VCD Server`
+
+One row per VM sizing, placement or vGPU policy (`vdcComputePolicies` 2.0.0), with the org VDCs it is published to.
+
+### vcdGlobalRole
+
+7 columns: `Name` · `Read only` · `Published to all` · `Tenants` · `Bundle key` · `Description` · `VCD Server`
+
+One row per global role, with the tenants it is published to (`Published to all` when every tenant).
+
+### vcdRightsBundle
+
+7 columns: `Name` · `Read only` · `Published to all` · `Tenants` · `Bundle key` · `Description` · `VCD Server`
+
+One row per rights bundle, with the tenants it is published to.
+
+### vcdCertificate
+
+8 columns: `Alias` · `Subject` · `Issuer` · `Valid from` · `Valid until` · `Days left` · `Description` · `VCD Server`
+
+One row per certificate in the provider certificate library: subject, issuer, validity and days left (computed when collected). Private keys are never read.
+
+### vcdPlugin
+
+10 columns: `Name` · `Vendor` · `Version` · `Enabled` · `Provider scoped` · `Tenant scoped` · `Status` · `License` · `Description` · `VCD Server`
+
+One row per UI plug-in (`/cloudapi/extensions/ui`).
+
+### vcdSettings
+
+4 columns: `Area` · `Setting` · `Value` · `VCD Server`
+
+One row per provider setting: general settings, LDAP settings and e-mail settings, flattened to `path.to.setting = value`, in the order Cloud Director returns them. Passwords, secrets, keys and tokens are left out.
+
+### vcdOrg
+
+29 columns: `Name` · `Display name` · `Enabled` · `Org VDCs` · `Catalogs` · `vApps` · `Running VMs` · `Users` · `Named disks` · `Can manage orgs` · `Can publish` · `Managed by` · `Classic tenant` · `Deployed VM quota` · `Stored VM quota` · `Can publish catalogs` · `Can publish externally` · `Can subscribe` · `vApp runtime lease (s)` · `vApp storage lease (s)` · `Power off at runtime lease expiry` · `Delete at storage lease expiry` · `Template storage lease (s)` · `LDAP mode` · `Account lockout` · `Invalid logins before lockout` · `Description` · `Id` · `VCD Server`
+
+One row per organization (System excluded): counts, quotas and the general, lease, LDAP mode and lockout settings of `/api/admin/org/{id}`.
+
+### vcdOrgSettings
+
+5 columns: `Organization` · `Area` · `Setting` · `Value` · `VCD Server`
+
+One row per setting of each organization, flattened like `vcdSettings`, in the order Cloud Director returns them. Passwords, secrets, keys and tokens are left out.
+
+### vcdOrgVdc
+
+43 columns: `Name` · `Organization` · `Enabled` · `Status` · `Allocation model` · `Provider VDC` · `vCenter` · `Network pool` · `Network provider` · `CPU allocation MHz` · `CPU limit MHz` · `CPU reserved MHz` · `CPU used MHz` · `CPU guaranteed %` · `vCPU speed MHz` · `Memory allocation MiB` · `Memory limit MiB` · `Memory reserved MiB` · `Memory used MiB` · `Memory guaranteed %` · `Storage limit MiB` · `Storage used MiB` · `Thin provisioning` · `Fast provisioning` · `Elastic` · `Include memory overhead` · `VM quota` · `NIC quota` · `Network quota` · `Networks` · `vApps` · `VMs` · `Running VMs` · `Templates` · `Media` · `Named disks` · `Storage policies` · `Default VM policy` · `vGPU enabled` · `Kubernetes policies` · `Description` · `Id` · `VCD Server`
+
+One row per org VDC (query `adminOrgVdc` and `/api/admin/vdc/{id}`): allocation model (`Pay-As-You-Go`, `Allocation pool`, `Reservation pool`, `Flex`), CPU and memory allocation, limit, reservation, use and guarantee, storage limit and use, provisioning options, quotas, object counts, storage policies and the default VM policy.
+
+### vcdVdcStoragePolicy
+
+14 columns: `Name` · `Org VDC` · `Organization` · `Enabled` · `Default` · `Limit MiB` · `Used MiB` · `Used %` · `IOPS limit` · `IOPS allocated` · `Disk IOPS enabled` · `vCenter` · `Storage policy MoRef` · `VCD Server`
+
+One row per storage policy of an org VDC: limit, use and `Used %`, IOPS settings, default policy.
+
+### vcdVdcComputePolicy
+
+7 columns: `VM policy` · `Type` · `Sizing only` · `Org VDC` · `Organization` · `Default` · `VCD Server`
+
+One row per VM policy assigned to an org VDC; `Default` marks the org VDC's default policy.
+
+### vcdVdcGroup
+
+12 columns: `Name` · `Organization` · `Type` · `Status` · `Distributed firewall` · `Local egress` · `Universal networking` · `Network provider` · `Org VDCs` · `Org VDC count` · `Description` · `VCD Server`
+
+One row per data center group (VDC group), local or universal, with its participating org VDCs and whether the distributed firewall is enabled.
+
+### vcdEdgeGateway
+
+30 columns: `Name` · `Organization` · `Owner` · `Owner type` · `Status` · `Uplink` · `Uplinks` · `Primary IP` · `Gateway CIDR` · `Allocated IPs` · `Used IPs` · `Using IP Spaces` · `Dedicated uplink` · `Distributed routing` · `Edge cluster` · `NSX Manager` · `Backing id` · `Org VDC networks` · `NAT rules` · `Firewall rules` · `IPsec tunnels` · `BGP` · `Local AS` · `BGP neighbors` · `DNS forwarder` · `DHCP forwarder` · `Load balancer` · `Description` · `Id` · `VCD Server`
+
+One row per NSX-T edge gateway: owner (org VDC or VDC group), uplinks, primary IP and gateway CIDR, IP use, edge cluster, BGP (local AS and neighbor count), DNS and DHCP forwarders, load balancer, and the number of NAT rules, firewall rules and IPsec tunnels.
+
+### vcdNatRule
+
+18 columns: `Edge gateway` · `Organization` · `Name` · `Type` · `Enabled` · `External addresses` · `Internal addresses` · `External port` · `Internal port` · `Application` · `SNAT destination` · `Firewall match` · `Priority` · `Logging` · `System rule` · `Applied to` · `Description` · `VCD Server`
+
+One row per NAT rule of an edge gateway, in the order the edge gateway returns them (priority shown in `Priority`).
+
+### vcdFirewallRule
+
+15 columns: `Edge gateway` · `Organization` · `Category` · `Order` · `Name` · `Enabled` · `Action` · `Direction` · `IP protocol` · `Sources` · `Destinations` · `Applications` · `Logging` · `Description` · `VCD Server`
+
+One row per edge gateway firewall rule. `Category` is the section (`System`, `User`, `Default`) and `Order` the position in the evaluation order (system rules, then the tenant's rules, then the default rule); rows keep that order. Sources, destinations and applications show names; empty is `Any`.
+
+### vcdDfwRule
+
+14 columns: `VDC group` · `Order` · `Name` · `Enabled` · `Action` · `Direction` · `IP protocol` · `Sources` · `Destinations` · `Applications` · `Context profiles` · `Logging` · `Description` · `VCD Server`
+
+One row per distributed firewall rule of a VDC group's default policy, in evaluation order (`Order`). Only VDC groups with the distributed firewall enabled have rules.
+
+### vcdFirewallGroup
+
+11 columns: `Name` · `Type` · `Owner` · `Organization` · `Edge gateway` · `IP addresses` · `Members` · `Network provider scope` · `Status` · `Description` · `VCD Server`
+
+One row per firewall group (IP set, static group of networks or dynamic group of VMs), tenant or provider scoped.
+
+### vcdAppPortProfile
+
+6 columns: `Name` · `Scope` · `Organization` · `Ports` · `Description` · `VCD Server`
+
+One row per application port profile, tenant and provider scoped (system profiles are left out).
+
+### vcdIpsecVpn
+
+16 columns: `Edge gateway` · `Organization` · `Name` · `Enabled` · `Local endpoint` · `Local ID` · `Local networks` · `Remote endpoint` · `Remote ID` · `Remote networks` · `Authentication` · `Initiation` · `Security profile` · `Logging` · `Description` · `VCD Server`
+
+One row per IPsec tunnel of an edge gateway: endpoints, IDs, local and remote networks, authentication mode (pre-shared key or certificate; the key itself is never read), initiation mode and security profile.
+
+### vcdStaticRoute
+
+8 columns: `Edge gateway` · `Organization` · `Name` · `Network` · `Next hops` · `System owned` · `Description` · `VCD Server`
+
+One row per static route of an edge gateway, with its next hops.
+
+### vcdLbVirtualService
+
+13 columns: `Edge gateway` · `Organization` · `Name` · `Enabled` · `Virtual IP` · `Ports` · `Application profile` · `Pool` · `Service engine group` · `Certificate` · `Health` · `Description` · `VCD Server`
+
+One row per load balancer virtual service (NSX Advanced Load Balancer) of an edge gateway.
+
+### vcdLbPool
+
+12 columns: `Edge gateway` · `Organization` · `Name` · `Enabled` · `Algorithm` · `Default port` · `Members` · `Enabled members` · `Up members` · `Health` · `Description` · `VCD Server`
+
+One row per load balancer pool of an edge gateway: algorithm, members and their state.
+
+### vcdOrgNetwork
+
+21 columns: `Name` · `Organization` · `Owner` · `Type` · `Connected to` · `Connection type` · `Gateway CIDR` · `IP ranges` · `DNS` · `DNS suffix` · `Total IPs` · `Used IPs` · `Shared` · `Status` · `Backing type` · `Backing` · `Parent network` · `Guest VLAN tagging` · `Description` · `Id` · `VCD Server`
+
+One row per org VDC network (routed, isolated, imported or direct), owned by an org VDC or a VDC group: connection, gateway CIDR, IP ranges, DNS, IP use, sharing and backing.
+
+### vcdVApp
+
+16 columns: `Name` · `Organization` · `Org VDC` · `Status` · `Deployed` · `VMs` · `vCPUs` · `Memory MiB` · `Storage MiB` · `Owner` · `Created` · `Expired` · `Maintenance mode` · `Description` · `Id` · `VCD Server`
+
+One row per vApp (query `adminVApp`): status, VM count and totals, owner, creation date, lease expiry.
+
+### vcdVM
+
+36 columns: `Name` · `Organization` · `Org VDC` · `vApp` · `Status` · `Deployed` · `Guest OS` · `Detected guest OS` · `vCPUs` · `Cores per socket` · `Memory MiB` · `Disks` · `Disk MiB` · `NICs` · `Primary IP` · `Network` · `Storage policy` · `Sizing policy` · `Placement policy` · `Policy compliant` · `vGPU policy` · `Hardware version` · `VMware Tools version` · `Firmware` · `TPM` · `Encrypted` · `Host` · `Datastore` · `vCenter` · `VM name in vCenter` · `MoRef` · `Created` · `Expired` · `Description` · `Id` · `VCD Server`
+
+One row per VM (query `adminVM`, templates excluded), with the details of the VM itself: guest OS, CPU, memory, disk and NIC counts, primary IP, storage, sizing, placement and vGPU policies and compliance, hardware version, VMware Tools, firmware, TPM, encryption, ESX host, datastore and vCenter, and the VM's name in vCenter (`<name> (<uuid>)`). `Name`, `Primary IP`, `Host` and `VM name in vCenter` are anonymized with `--anonymize`.
+
+### vcdVMNic
+
+14 columns: `VM` · `Organization` · `Org VDC` · `vApp` · `NIC` · `Primary` · `Connected` · `Network` · `Adapter type` · `IP mode` · `IP address` · `External IP` · `MAC` · `VCD Server`
+
+One row per NIC of a VM: network, adapter type, IP allocation mode, IP and external (NAT) IP, MAC. `VM`, `IP address` and `External IP` are anonymized with `--anonymize`.
+
+### vcdVMDisk
+
+16 columns: `VM` · `Organization` · `Org VDC` · `vApp` · `Disk` · `Size MiB` · `Controller` · `Bus` · `Unit` · `Thin` · `Storage policy` · `IOPS` · `Shareable` · `Encrypted` · `Named disk` · `VCD Server`
+
+One row per virtual disk of a VM: size, controller (`IDE`, `BusLogic`, `LSI Logic Parallel`, `LSI Logic SAS`, `VMware Paravirtual`, `SATA`, `NVMe`), bus and unit, thin provisioning, storage policy, IOPS, named disk. `VM` is anonymized with `--anonymize`.
+
+### vcdCatalog
+
+10 columns: `Name` · `Organization` · `Owner` · `Published` · `Shared` · `Templates` · `Media` · `Local` · `Created` · `VCD Server`
+
+One row per catalog: owner, publishing and sharing, numbers of templates and media.
+
+### vcdVAppTemplate
+
+13 columns: `Name` · `Organization` · `Catalog` · `Org VDC` · `Status` · `Storage policy` · `Owner` · `Gold master` · `Published` · `Expired` · `Created` · `Last updated` · `VCD Server`
+
+One row per vApp template (query `adminVAppTemplate`).
+
+### vcdMedia
+
+11 columns: `Name` · `Organization` · `Catalog` · `Org VDC` · `Size MiB` · `Status` · `Storage policy` · `Owner` · `Media type` · `Created` · `VCD Server`
+
+One row per media item (ISO or floppy image).
+
+### vcdNamedDisk
+
+17 columns: `Name` · `Organization` · `Org VDC` · `Size MiB` · `Storage policy` · `Bus type` · `Attached` · `Attached VMs` · `Shareable` · `Sharing type` · `Encrypted` · `Datastore` · `Owner` · `Status` · `IOPS limit` · `Description` · `VCD Server`
+
+One row per named (independent) disk: size, storage policy, bus, attachment, sharing, encryption.
+
+### vcdUser
+
+13 columns: `Organization` · `User name` · `Full name` · `Enabled` · `Provider type` · `Roles` · `Role from group` · `Locked` · `Stranded` · `Deployed VM quota` · `Stored VM quota` · `Description` · `VCD Server`
+
+One row per user of every organization (System included): roles, provider type (local, LDAP, SAML, OIDC), locked or stranded, quotas. E-mail addresses and passwords are not written.
+
+### vcdGroup
+
+6 columns: `Name` · `Organization` · `Role` · `Provider type` · `Read only` · `VCD Server`
+
+One row per group imported into an organization (query `adminGroup`).
+
+### vcdRole
+
+6 columns: `Organization` · `Name` · `Read only` · `Bundle key` · `Description` · `VCD Server`
+
+One row per role of every organization (System included).
+
+### vcdHealth
+
+5 columns: `Name` · `Kind` · `Organization` · `Message` · `VCD Server`
+
+Computed by the collector: inactive cells; disabled vCenters, listener not connected, cluster health not green; hosts in maintenance mode, not connected or hung; datastores under 10 % free; storage policies at 90 % or more of their limit; disabled org VDCs; edge gateways and networks not realized; VMs not compliant with their VM policy or in a failed or unknown state; expired vApp and VM leases; certificates expired or expiring within 30 days. `Kind` names the object type.
+
+### vcdMetaData
+
+8 columns: `Cloud Director` · `Cloud Director version` · `API version` · `VEAT-Collector version` · `xlsx creation datetime` · `Time zone` · `Anonymized` · `VCD Server`
+
+One row: the Cloud Director, its version, the API version, the collector version, creation time, time zone and whether the workbook is anonymized.

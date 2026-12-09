@@ -71,7 +71,7 @@ mkdir -p "$DEST.new/bin" "$DEST.new/docs" "$DEST.new/examples" "$DEST.new/packag
 install -m 0755 "$HERE/bin/veat-collector" "$DEST.new/bin/veat-collector"
 install -m 0644 "$HERE/README.md" "$HERE/CHANGELOG.md" "$HERE/VERSION" "$DEST.new/"
 install -m 0644 "$HERE"/docs/*.md "$DEST.new/docs/"
-install -m 0644 "$HERE/examples/vcenters.csv" "$DEST.new/examples/"
+install -m 0644 "$HERE/examples/vcenters.csv" "$HERE/examples/vcd.csv" "$DEST.new/examples/"
 install -m 0644 "$HERE"/packaging/* "$DEST.new/packaging/"
 rm -rf "$DEST"; mv "$DEST.new" "$DEST"
 chmod 0755 "$PREFIX" "$PREFIX/releases"
@@ -225,4 +225,5 @@ cat <<MSG
 Command line:
   veat-collector check   -i $ETC_DIR/vcenters.csv --ca-bundle <vmca-root.pem>
   veat-collector collect -i $ETC_DIR/vcenters.csv -o $DATA_DIR/exports --ca-bundle <vmca-root.pem>
+  VMware Cloud Director: the same commands with --source vcd (template: $PREFIX/current/examples/vcd.csv)
 MSG

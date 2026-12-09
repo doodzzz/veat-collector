@@ -1,9 +1,22 @@
-# VEAT Collector 1.7.0
+# VEAT Collector 1.8.0
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
 one, an **inventory workbook in the layout VEAT imports**
 (`VEAT-Collector_export_all_<date>.xlsx`). Written in Rust; one self-contained binary for
-Photon OS (no Python, no OpenSSL, no Windows).
+Photon OS (no Python, no OpenSSL, no Windows). Since 1.8.0 it also collects **VMware
+Cloud Director**.
+
+Since 1.8.0: **VMware Cloud Director** as a second source. A list (same CSV format) is
+collected either as vCenter Servers or as Cloud Director sites (`--source vcd`, or
+*Source* on the web page). With one provider account (`user@System`) the collector reads
+the provider configuration (cells, vCenters, NSX Managers, provider VDCs, hosts,
+datastores, network pools, external networks, IP Spaces, edge clusters, VM policies,
+global roles, rights bundles, certificates, plug-ins, settings) and every tenant
+(organizations and their settings, org VDCs, VDC groups, edge gateways with NAT,
+firewall, IPsec, routes and load balancing, distributed firewall, org VDC networks,
+vApps, VMs with NICs and disks, catalogs, templates, media, named disks, users, groups,
+roles) into `VEAT-Collector_vcd_export_<date>.xlsx` (48 sheets). See *VMware Cloud
+Director* below.
 
 Since 1.7.0: **host storage devices** — a new sheet, `vHostDisk` (every local disk and
 every NVMe device of every host: size, transport, adapter, model, partitions and what
@@ -63,7 +76,7 @@ exports/
 | `bin/veat-collector` | Prebuilt x86_64 binary. Needs only glibc ≥ 2.17 (Photon OS 3, 4 and 5 all qualify); TLS is built in (rustls), so no OpenSSL. |
 | `install.sh`, `uninstall.sh` | Installer for Photon OS (works offline; nothing is downloaded). Sets up the web service. |
 | `packaging/` | systemd unit and configuration template of the web service. |
-| `examples/vcenters.csv` | CSV template. |
+| `examples/vcenters.csv`, `examples/vcd.csv` | CSV templates (vCenter Servers; VMware Cloud Director sites). |
 | `docs/WORKBOOK-LAYOUT.md` | Every sheet and column written, and how faithful each area is. |
 | `source/` | Full source with **every Rust dependency vendored** (`source/vendor`, Linux x86_64 only, without the crates' own test suites), so the binary can be rebuilt with no internet access. |
 | `scripts/build-from-source.sh` | Rebuilds `bin/veat-collector` from `source/` (offline). |
@@ -107,15 +120,15 @@ Open `https://<server>:8443` and sign in as `admin`.
 
 | Page | What it does |
 | --- | --- |
-| **Exports** | Every vCenter folder with its last status, VM and host counts. Download any file, a folder as ZIP, or **the latest export of every vCenter in one ZIP** (newest workbook and its CSV folder, the debug log and the collection summary of each vCenter, plus the run summary). Logs and JSON can be viewed in the page. **Upload** sends the newest collection of a vCenter, or of every vCenter in a folder, to Box or Google Drive. **Delete** removes one collection, every collection but the newest, or a whole vCenter folder (see *Deleting exports*). |
-| **New collection** | Every `collect` option: vCenter list, vCenters at a time, certificate checks and CA bundles, timeout, proxy, output folder, workbook / CSV, time zone, tags, custom attributes, vFileInfo, write-privilege override, anonymization (stable key, private map), performance and vHealth thresholds. Shows the equivalent command line. *Test connections* runs `check`. |
+| **Exports** | Every vCenter or Cloud Director folder with its last status, VM and host counts (Cloud Director folders are labelled and show organizations and org VDCs). Download any file, a folder as ZIP, or **the latest export of every vCenter in one ZIP** (newest workbook and its CSV folder, the debug log and the collection summary of each vCenter, plus the run summary). Logs and JSON can be viewed in the page. **Upload** sends the newest collection of a vCenter, or of every vCenter in a folder, to Box or Google Drive. **Delete** removes one collection, every collection but the newest, or a whole vCenter folder (see *Deleting exports*). |
+| **New collection** | Every `collect` option: source (vCenter Server or VMware Cloud Director; options that only apply to vCenter are hidden for Cloud Director), list, vCenters at a time, certificate checks and CA bundles, timeout, proxy, output folder, workbook / CSV, time zone, tags, custom attributes, vFileInfo, write-privilege override, anonymization (stable key, private map), performance and vHealth thresholds. Shows the equivalent command line. *Test connections* runs `check`. |
 | **Runs** | Live progress per vCenter (phase, VMs read, upload), the log, stop button, result, links to the files and to the uploaded ZIPs. One collection runs at a time; a stop logs every vCenter session out and keeps no partial files. |
 | **Schedules** | Collections that run by themselves: daily, weekly or monthly at a time in a chosen time zone, with every collection option, the upload destinations and retention (keep the newest N collections). Next run times, last result, run now, enable or disable. |
-| **vCenter lists** | Upload the CSV (checked with the command-line rules; errors name the line), view it with passwords masked, test, delete. Lists are stored readable by the service only and can never be downloaded. |
+| **vCenter lists** | Upload the CSV of vCenter Servers or Cloud Director sites (the same format; the source is chosen when collecting) (checked with the command-line rules; errors name the line), view it with passwords masked, test, delete. Lists are stored readable by the service only and can never be downloaded. |
 | **Certificates** | VMCA root certificates the collector trusts; the web certificate (upload your own or create a new self-signed one, used at once). |
 | **Anonymization** | The key that keeps pseudonyms stable across runs (created here, or uploaded from your command-line `--anon-key-file`), and the private maps of anonymized runs (kept outside Exports, never in a ZIP). |
 | **Uploads** | Box and Google Drive destinations: add, test, edit, delete, with the one-time setup steps for each service. |
-| **Compare & layout** | Upload a reference export of the same vCenter and compare it with a collector export (`compare --values`); every sheet and column of the layout. |
+| **Compare & layout** | Upload a reference export of the same vCenter and compare it with a collector export (`compare --values`); every sheet and column of the vCenter and the Cloud Director workbooks. |
 | **Settings** | Change the password; addresses, data folder, free space, sessions. |
 | **About** | Version, credits and the third-party licenses of the web page. |
 
@@ -260,6 +273,8 @@ vcenter02.example.local,,EXAMPLE\svc-veat,"pass,with,commas"
 The file holds passwords: keep it `chmod 600` (the collector warns otherwise). Passwords
 never appear in logs, summaries or exports.
 
+A list of VMware Cloud Director sites has the same format (see *VMware Cloud Director*).
+
 ## The account: administrator-level visibility
 
 The collector only reads, so any account that can see the whole inventory works. A
@@ -317,6 +332,7 @@ veat-collector collect -i /etc/veat-collector/vcenters.csv -o /var/lib/veat-coll
 | `--upload NAME` | – | Upload each vCenter's collection (one ZIP) to this destination as soon as it is collected; repeatable. See *Uploads to Box or Google Drive*. |
 | `--destinations FILE` | `/var/lib/veat-collector/destinations.json` | Where the destinations set up on the web page are kept. |
 | `--keep N` | 0 (all) | Retention: after each vCenter, keep its newest N collections; older ones are deleted, and their ZIPs in the `--upload` destinations moved to the trash. See *Retention*. |
+| `--source S` | `vcenter` | What the list holds: `vcenter` (vCenter Servers) or `vcd` (VMware Cloud Director sites, see *VMware Cloud Director*). Also on `check`. |
 | `-q, --quiet` | off | Only warnings, errors and the summary on screen (the debug logs are always complete). |
 
 Exit code: `0` all vCenters collected (and uploaded), `2` at least one failed (or an
@@ -436,6 +452,93 @@ or to NSX, and nothing is changed.
 * vHealth gains three checks: a Supervisor whose configuration status is not *RUNNING*,
   a Supervisor whose Kubernetes status is not *READY*, and a vSphere Namespace in *ERROR*.
 
+## VMware Cloud Director
+
+Since 1.8.0 a list can hold **VMware Cloud Director** sites instead of vCenter Servers.
+The CSV format is the same; the source is chosen when collecting:
+
+```bash
+veat-collector check   --source vcd -i /etc/veat-collector/vcd.csv
+veat-collector collect --source vcd -i /etc/veat-collector/vcd.csv -o /var/lib/veat-collector/exports
+```
+
+On the web page, *New collection*, *Test connections* and *Schedules* have a **Source**
+field (vCenter Server or VMware Cloud Director). One list holds one kind; checking a
+vCenter as Cloud Director, or the other way round, fails with a message that says so.
+
+```csv
+fqdn,ip,username,password
+vcd.example.local,10.0.0.20,svc-veat,ChangeMe!
+```
+
+* `fqdn` – the Cloud Director public address (the name of the cells or their load
+  balancer); `ip` and `port` as for vCenter.
+* `username` – a **provider** account of the `System` organization, `svc-veat` or
+  `svc-veat@System` (a bare name gets `@System`). A tenant account (`user@org`) is
+  refused: one provider account reads the provider configuration and every tenant, so no
+  tenant credentials are needed.
+* Certificates: as for vCenter, verified by default; `--ca-bundle` the CA that signed the
+  Cloud Director public certificate, or `--bypass-ssl-check`.
+
+**The account.** *System Administrator* works. For a reading-only account, create a
+provider role (*Administration → Provider Access Control → Roles*) with the **View**
+rights of every area (organizations, provider VDCs, vCenters, NSX, networks, edge
+gateways, vApps, catalogs, users and roles, extensions and settings) and assign it to a
+provider user. Anything the account may not read is reported in one warning
+(`ok-with-warnings`) naming the APIs; the rest of the workbook is unaffected. The
+collector only sends `GET` requests, apart from opening and closing its session.
+
+**API version.** The collector asks the site which API versions it offers
+(`/api/versions`) and uses the newest it knows, up to API 40.0. Cloud Director 10.0 (API
+33.0) and later work; before 10.4 (API 37.0) IP Spaces and some network services do not
+exist and a warning says so. The check line, `vcdSite` and `vcdMetaData` show the Cloud
+Director version and the API version used.
+
+**What is collected** — `VEAT-Collector_vcd_export_<date>.xlsx`, 48 sheets, each with a
+`VCD Server` column at the end:
+
+| Level | Sheets |
+| --- | --- |
+| Site | `vcdSite` (version, API version, counts of everything below), `vcdCell` (cells: primary IP, active, version) |
+| Provider: infrastructure | `vcdVCenter` (attached vCenters: URL, version, listener state, cluster health, capacity), `vcdNsxManager`, `vcdProviderVdc` (CPU, memory and storage allocation, limit and use, datastores, resource pools, GPU and Kubernetes enabled), `vcdPvdcStoragePolicy`, `vcdHost`, `vcdDatastore` |
+| Provider: networking | `vcdNetworkPool`, `vcdExternalNetwork` (backing, gateway, IP ranges, dedicated organization or edge gateway, IP Spaces), `vcdIpSpace` (public, shared and private IP Spaces: scopes, ranges, prefixes, floating IP use), `vcdEdgeCluster` |
+| Provider: policies and access | `vcdComputePolicy` (VM sizing, placement and vGPU policies with their org VDCs), `vcdGlobalRole` and `vcdRightsBundle` (with the tenants they are published to), `vcdCertificate` (certificate library: subject, issuer, validity, days left), `vcdPlugin` (UI plug-ins), `vcdSettings` (general, LDAP and e-mail settings, one row per setting) |
+| Tenant: organizations | `vcdOrg` (quotas, catalog publishing, leases, LDAP mode, lockout policy), `vcdOrgSettings` (the settings Cloud Director returns with each organization, such as general, lease, LDAP, e-mail and password policy settings, one row per setting) |
+| Tenant: resources | `vcdOrgVdc` (allocation model, CPU and memory allocation, reservation, limit, use and guarantees, storage, quotas, counts, default VM policy), `vcdVdcStoragePolicy`, `vcdVdcComputePolicy` (VM policies assigned to each org VDC), `vcdVdcGroup` |
+| Tenant: networking | `vcdEdgeGateway` (uplinks, IPs, edge cluster, BGP, DNS and DHCP forwarders, load balancer, rule counts), `vcdNatRule`, `vcdFirewallRule` (gateway firewall, in order), `vcdDfwRule` (distributed firewall of each VDC group, in order), `vcdFirewallGroup` (IP sets, static and dynamic groups), `vcdAppPortProfile`, `vcdIpsecVpn`, `vcdStaticRoute`, `vcdLbVirtualService`, `vcdLbPool`, `vcdOrgNetwork` (routed, isolated, imported and direct networks with their gateways, ranges and DNS) |
+| Tenant: workloads | `vcdVApp`, `vcdVM` (guest OS, CPU, memory, disks, NICs, primary IP, storage and VM policies, compliance, hardware version, VMware Tools, firmware, TPM, encryption, host, datastore, vCenter and the VM's name in vCenter), `vcdVMNic` (network, adapter, IP mode, IP and external IP, MAC), `vcdVMDisk` (size, controller, bus and unit, storage policy, IOPS, named disk) |
+| Tenant: content | `vcdCatalog`, `vcdVAppTemplate`, `vcdMedia`, `vcdNamedDisk` |
+| Tenant: access | `vcdUser` (roles, provider type, locked, quotas), `vcdGroup`, `vcdRole` (each organization's roles) |
+| Collector | `vcdHealth`, `vcdMetaData` |
+
+`veat-collector layout --source vcd` (and *Compare & layout* on the web page) lists every
+column; `docs/WORKBOOK-LAYOUT.md` describes them.
+
+* Objects are shown by name (organization, org VDC, provider VDC, vCenter), not by URN.
+* Never written: passwords, IPsec pre-shared keys, LDAP and SMTP passwords, keys, tokens
+  and certificate private keys, and user e-mail addresses.
+* `vcdHealth` checks: inactive cells; disabled vCenters, a listener that is not
+  connected, a cluster health other than green; hosts in maintenance, not connected or
+  hung; datastores under 10 % free; storage policies at 90 % or more of their limit;
+  disabled org VDCs; edge gateways and networks that are not realized; VMs not compliant
+  with their VM policy or in a failed state; expired vApp and VM leases; certificates
+  expired or expiring within 30 days.
+* Speed: lists are read through the query service and CloudAPI in pages of 128; details
+  (each organization, org VDC, edge gateway service and VM) eight at a time. Busy answers
+  (HTTP 429, 502, 503, 504) are retried.
+* Options: `--parallel`, the certificate, proxy and timeout options, `--csv`/`--no-xlsx`,
+  the time zone, anonymization, `--upload`, `--keep` and `-q` apply as for vCenter.
+  Tags, custom attributes, vFileInfo, the VM batch options and the vHealth thresholds
+  are vCenter options and have no effect (the web page hides them).
+* Anonymization follows the vCenter rules (see *Anonymization*): VM names (including the
+  VM's name in vCenter, whose ` (uuid)` suffix is kept), VM IP addresses (primary, NIC
+  and external IPs), ESX host names and addresses. Organization, VDC, network, catalog
+  and user names are kept.
+* The folder, debug log, `collection-summary.json` (with `source: vcd`, organizations
+  and org VDCs), uploads, retention and deleting work as for a vCenter.
+* VEAT does not import the Cloud Director workbook yet. The vCenter Servers behind Cloud
+  Director are still collected with `--source vcenter` for VEAT.
+
 ## Anonymization
 
 `--anonymize` replaces, consistently in every sheet:
@@ -446,6 +549,7 @@ or to NSX, and nothing is changed.
 | VM IP addresses | prefix-preserving pseudo addresses | `Primary IP Address`, vNetwork IPv4/IPv6 |
 | ESX host names | `esx-<12 hex>` (an IP used as a name is mapped like an IP) | every Host column, standalone-host names in resource pool paths, datastore host lists, dvSwitch members, vMultiPath, vHostGPU, vHostDisk, vHealth |
 | ESX IP addresses | prefix-preserving pseudo addresses | vSC_VMK IP, IPv6 and gateways |
+| Cloud Director (`--source vcd`) | the same rules | `vcdVM` name, primary IP, host and VM name in vCenter; `vcdVMNic` and `vcdVMDisk` VM, IP and external IP; `vcdHost`; `vcdHealth` |
 | Supervisor addresses | prefix-preserving pseudo addresses; a DNS name becomes `sv-<12 hex>` (ports and `https://` are kept) | vSupervisor API endpoint, API server management and cluster endpoints, API server DNS names, API servers, control plane starting IP, gateway and floating IP |
 
 * Names are HMAC-SHA256 pseudonyms; addresses use Crypto-PAn (AES): two addresses that
@@ -511,12 +615,13 @@ crates come from `source/vendor`, so the build itself needs no internet access (
 with networking disabled and an empty cargo cache). The release binary was built with
 Rust 1.97 and zig as linker (`--glibc217`) so that it runs on glibc 2.17 and newer.
 
-## Files written per vCenter
+## Files written per vCenter (or Cloud Director site)
 
 | File | Content |
 | --- | --- |
 | `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (41 sheets: 27 inventory sheets, 2 GPU sheets, the host storage devices and 11 Supervisor/VPC sheets). |
 | `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS_csv/VEAT-Collector_tab<sheet>.csv` | With `--csv`: one CSV per sheet (1.0.0 wrote them to `csv/`). |
+| `VEAT-Collector_vcd_export_YYYY-MM-DD_HH.MM.SS.xlsx` | A Cloud Director collection (`--source vcd`, 48 sheets; with `--csv`, `VEAT-Collector_tab<sheet>.csv` in `…_csv/`). |
 | `veat-collector-debug.log` | Debug log (appended on every run, uploads and retention included). |
 | `collection-summary.json` | Status, counts, timings, warnings, account and whether it has the Read-only role. |
 

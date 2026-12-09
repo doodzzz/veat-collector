@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.8.0 (2026-12-09)
+
+VMware Cloud Director as a second data source.
+
+- **`--source vcd`** on `collect` and `check` (default `vcenter`): the list, in the same
+  CSV format, holds Cloud Director sites. One provider account of the System organization
+  (`user` or `user@System`) reads the provider configuration and every tenant; tenant
+  accounts are refused with a clear message. The collector negotiates the API version
+  (newest up to 40.0; Cloud Director 10.0 and later, IP Spaces from 10.4) and only sends
+  `GET` requests besides opening and closing its session.
+- **`VEAT-Collector_vcd_export_<date>.xlsx`**, 48 sheets (CSV files with `--csv`):
+  - provider: `vcdSite`, `vcdCell`, `vcdVCenter`, `vcdNsxManager`, `vcdProviderVdc`,
+    `vcdPvdcStoragePolicy`, `vcdHost`, `vcdDatastore`, `vcdNetworkPool`,
+    `vcdExternalNetwork`, `vcdIpSpace`, `vcdEdgeCluster`, `vcdComputePolicy`,
+    `vcdGlobalRole`, `vcdRightsBundle`, `vcdCertificate`, `vcdPlugin`, `vcdSettings`;
+  - tenants: `vcdOrg`, `vcdOrgSettings`, `vcdOrgVdc`, `vcdVdcStoragePolicy`,
+    `vcdVdcComputePolicy`, `vcdVdcGroup`, `vcdEdgeGateway`, `vcdNatRule`,
+    `vcdFirewallRule`, `vcdDfwRule`, `vcdFirewallGroup`, `vcdAppPortProfile`,
+    `vcdIpsecVpn`, `vcdStaticRoute`, `vcdLbVirtualService`, `vcdLbPool`, `vcdOrgNetwork`,
+    `vcdVApp`, `vcdVM`, `vcdVMNic`, `vcdVMDisk`, `vcdCatalog`, `vcdVAppTemplate`,
+    `vcdMedia`, `vcdNamedDisk`, `vcdUser`, `vcdGroup`, `vcdRole`;
+  - `vcdHealth` (cells, vCenters, hosts, datastores, storage policies, org VDCs, edge
+    gateways, networks, VMs, leases, certificates) and `vcdMetaData`.
+  Every sheet ends with `VCD Server`. Passwords, pre-shared keys, secrets, keys, tokens
+  and user e-mail addresses are never written.
+- Anonymization follows the vCenter rules: VM names, VM IP addresses, ESX host names and
+  addresses; organization, VDC, network and user names are kept.
+- Parallel collection, certificates, proxy, time zone, CSV, uploads, retention and
+  deleting work as for vCenter; `collection-summary.json` records `source: vcd`,
+  organizations and org VDCs. A rights gap gives one warning naming the APIs (`ok-with-warnings`).
+- Web: a **Source** field on *New collection*, *Test connections* and *Schedules*
+  (vCenter-only options are hidden for Cloud Director); Cloud Director folders are
+  labelled on Exports and Runs; *Compare & layout* lists both workbooks.
+- `veat-collector layout --source vcd` prints the Cloud Director columns;
+  `docs/WORKBOOK-LAYOUT.md` describes them. New template `examples/vcd.csv`.
+- VEAT does not import the Cloud Director workbook yet. The vCenter workbook is unchanged
+  (41 sheets, same columns).
+
 ## 1.7.0 (2026-12-09)
 
 Host storage devices, for VEAT's NVMe memory tiering assessment.

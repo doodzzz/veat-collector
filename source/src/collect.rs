@@ -28,7 +28,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// What the CSV list points at.
+#[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Source {
+    /// vCenter Server (the vCenter workbook)
+    #[default]
+    Vcenter,
+    /// VMware Cloud Director, provider account user@System (the Cloud Director workbook)
+    Vcd,
+}
+
 pub struct Opts {
+    pub source: Source,
     pub out: PathBuf,
     pub tls: TlsOptions,
     pub timeout: Duration,
@@ -72,6 +83,18 @@ pub struct Outcome {
     pub uploads: Vec<crate::upload::UploadResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retention: Option<crate::upload::Retention>,
+    /// "vcd" for a Cloud Director (absent for vCenter).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Cloud Director: organizations and org VDCs.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub orgs: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub vdcs: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 fn describe(e: &anyhow::Error, host: &str, port: u16) -> String {
@@ -106,6 +129,9 @@ async fn run_inner(t: Target, o: Arc<Opts>) -> Outcome {
         out.status = "cancelled".into();
         out.message = "cancelled before this vCenter started".into();
         return out;
+    }
+    if o.source == Source::Vcd {
+        out.source = Some("vcd".into());
     }
     events::phase(&t.sdk_server(), "starting");
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -145,20 +171,36 @@ async fn run_inner(t: Target, o: Arc<Opts>) -> Outcome {
         o.vm_batch,
         o.vm_parallel
     ));
-    let res = collect(&t, &o, &dir, log.clone(), &mut out).await;
+    let res = if o.source == Source::Vcd {
+        crate::vcd::collect(&t, &o, &dir, log.clone(), &mut out).await
+    } else {
+        collect(&t, &o, &dir, log.clone(), &mut out).await
+    };
     out.seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
     match res {
         Ok(()) => {
             out.status = if out.warnings.is_empty() { "ok".into() } else { "ok-with-warnings".into() };
-            log.info(format!(
-                "done in {:.1}s: {} VMs, {} hosts, {} clusters, {} datastores -> {}",
-                out.seconds,
-                out.vms,
-                out.hosts,
-                out.clusters,
-                out.datastores,
-                out.export.clone().or(out.csv_dir.clone()).unwrap_or_default()
-            ));
+            if o.source == Source::Vcd {
+                log.info(format!(
+                    "done in {:.1}s: {} organizations, {} org VDCs, {} VMs, {} hosts -> {}",
+                    out.seconds,
+                    out.orgs,
+                    out.vdcs,
+                    out.vms,
+                    out.hosts,
+                    out.export.clone().or(out.csv_dir.clone()).unwrap_or_default()
+                ));
+            } else {
+                log.info(format!(
+                    "done in {:.1}s: {} VMs, {} hosts, {} clusters, {} datastores -> {}",
+                    out.seconds,
+                    out.vms,
+                    out.hosts,
+                    out.clusters,
+                    out.datastores,
+                    out.export.clone().or(out.csv_dir.clone()).unwrap_or_default()
+                ));
+            }
         }
         Err(e) if events::is_cancel(&e) => {
             out.status = "cancelled".into();

@@ -567,12 +567,12 @@ pub fn headers(sheet: Sheet, d: &Dynamic) -> Vec<String> {
     }
 }
 
-/// CSV file name of a sheet (one file per sheet with --csv).
-pub fn csv_name(sheet: Sheet) -> String {
-    format!("{PRODUCT}_tab{}.csv", sheet.name())
-}
-
 /// Workbook file name prefix: `VEAT-Collector_export_all_<YYYY-MM-DD_HH.MM.SS>`.
 pub fn export_prefix() -> String {
     format!("{PRODUCT}_export_all_")
+}
+
+/// Cloud Director workbook file name prefix: `VEAT-Collector_vcd_export_<YYYY-MM-DD_HH.MM.SS>`.
+pub fn vcd_export_prefix() -> String {
+    format!("{PRODUCT}_vcd_export_")
 }

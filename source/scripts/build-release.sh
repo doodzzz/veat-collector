@@ -27,7 +27,7 @@ install -m 0755 packaging/install.sh packaging/uninstall.sh "$STAGE/"
 install -m 0755 scripts/build-from-source.sh "$STAGE/scripts/"
 install -m 0644 README.md CHANGELOG.md VERSION "$STAGE/"
 install -m 0644 docs/*.md "$STAGE/docs/"
-install -m 0644 examples/vcenters.csv "$STAGE/examples/"
+install -m 0644 examples/vcenters.csv examples/vcd.csv "$STAGE/examples/"
 install -m 0644 packaging/veat-collector-web.service packaging/web.toml.template "$STAGE/packaging/"
 
 echo "==> source with vendored crates"

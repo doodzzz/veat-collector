@@ -22,6 +22,7 @@ mod schema;
 mod tags;
 mod upload;
 mod util;
+mod vcd;
 mod vim;
 mod vmrows;
 mod wcp;
@@ -61,7 +62,11 @@ enum Cmd {
     /// Print a vCenter CSV template
     Template,
     /// Print the workbook layout (sheets and columns) the collector writes
-    Layout,
+    Layout {
+        /// vcenter (the vCenter workbook) or vcd (the Cloud Director workbook)
+        #[arg(long, value_enum, default_value_t = collect::Source::Vcenter)]
+        source: collect::Source,
+    },
     /// Print a new random anonymization key (keep it private)
     Keygen,
     /// Run the HTTPS web service (browse and download exports, run collections from the browser)
@@ -121,6 +126,9 @@ struct CheckArgs {
     /// CSV with columns fqdn, ip, username, password [, port]
     #[arg(short, long)]
     input: PathBuf,
+    /// What the list points at: vcenter or vcd (VMware Cloud Director, user@System)
+    #[arg(long, value_enum, default_value_t = collect::Source::Vcenter)]
+    source: collect::Source,
     #[command(flatten)]
     tls: TlsArgs,
     /// vCenters checked at the same time
@@ -136,6 +144,10 @@ struct CollectArgs {
     /// CSV with columns fqdn, ip, username, password [, port]
     #[arg(short, long)]
     input: PathBuf,
+    /// What the list points at: vcenter (vCenter workbook) or vcd (VMware Cloud Director with a
+    /// provider account user@System; Cloud Director workbook)
+    #[arg(long, value_enum, default_value_t = collect::Source::Vcenter)]
+    source: collect::Source,
     /// Output directory (one sub-directory per vCenter)
     #[arg(short, long)]
     output: PathBuf,
@@ -268,7 +280,15 @@ async fn real_main(cli: Cli) -> Result<i32> {
             print!("{}", input::TEMPLATE);
             Ok(0)
         }
-        Cmd::Layout => {
+        Cmd::Layout { source: collect::Source::Vcd } => {
+            let sheets = vcd::sheets::layout();
+            println!("{} Cloud Director workbook layout ({} sheets)\n", schema::PRODUCT, sheets.len());
+            for (name, h) in sheets {
+                println!("{name} ({} columns): {}\n", h.len(), h.join(" | "));
+            }
+            Ok(0)
+        }
+        Cmd::Layout { .. } => {
             let d = schema::Dynamic {
                 vm_fields: vec!["<custom attributes>".into()],
                 host_fields: vec!["<custom attributes>".into()],
@@ -305,10 +325,10 @@ async fn real_main(cli: Cli) -> Result<i32> {
     }
 }
 
-fn print_summary(rows: &[collect::Outcome]) {
-    let w = rows.iter().map(|r| r.vcenter.len()).max().unwrap_or(7).max(7);
+fn print_summary(rows: &[collect::Outcome], heading: &str) {
+    let w = rows.iter().map(|r| r.vcenter.len()).max().unwrap_or(7).max(heading.len());
     println!();
-    println!("{:<w$}  {:<16}  {:>6}  {:>5}  {:>7}  MESSAGE", "VCENTER", "STATUS", "VMS", "HOSTS", "SECONDS");
+    println!("{:<w$}  {:<16}  {:>6}  {:>5}  {:>7}  MESSAGE", heading, "STATUS", "VMS", "HOSTS", "SECONDS");
     for r in rows {
         let msg = if r.status == "failed" {
             r.message.clone()
@@ -383,6 +403,7 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         None
     };
     let opts = Arc::new(collect::Opts {
+        source: a.source,
         out: a.output.clone(),
         tls: tls_opts(&a.tls),
         timeout: Duration::from_secs(a.tls.timeout.max(30)),
@@ -414,8 +435,10 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         "anonymized": anon.is_some(),
         "timezone": util::zone_label(),
     }));
+    let vcd = a.source == collect::Source::Vcd;
+    let kind = if vcd { "Cloud Director site(s)" } else { "vCenter(s)" };
     say!(
-        "VEAT Collector {}: {} vCenter(s), up to {} at a time -> {}{}",
+        "VEAT Collector {}: {} {kind}, up to {} at a time -> {}{}",
         env!("CARGO_PKG_VERSION"),
         targets.len(),
         parallel.min(targets.len()),
@@ -539,9 +562,9 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         "retention_failed": retention_failed,
     }));
     if !events::on() {
-        print_summary(&results);
+        print_summary(&results, if vcd { "CLOUD DIRECTOR" } else { "VCENTER" });
         println!(
-            "\n{} of {} vCenter(s) collected in {:.1}s{}; summary: {}",
+            "\n{} of {} {kind} collected in {:.1}s{}; summary: {}",
             ok,
             results.len(),
             started.elapsed().as_secs_f64(),
@@ -552,7 +575,7 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
             println!("{uploaded} upload(s) done{}", if upload_failed > 0 { format!(", {upload_failed} failed (see the warnings above)") } else { String::new() });
         }
         if a.keep > 0 {
-            println!("Retention (newest {}): {pruned} older collection(s) deleted{}", a.keep, if retention_failed > 0 { format!(", {retention_failed} vCenter(s) with retention errors (see the warnings above)") } else { String::new() });
+            println!("Retention (newest {}): {pruned} older collection(s) deleted{}", a.keep, if retention_failed > 0 { format!(", {retention_failed} {kind} with retention errors (see the warnings above)") } else { String::new() });
         }
     }
     Ok(if cancelled > 0 { 130 } else if failed == 0 && upload_failed == 0 && retention_failed == 0 { 0 } else { 2 })
@@ -573,12 +596,16 @@ async fn check(a: CheckArgs) -> Result<i32> {
         let sem = sem.clone();
         let tls = tls.clone();
         let timeout = Duration::from_secs(a.tls.timeout.max(30));
+        let source = a.source;
         handles.push(tokio::spawn(async move {
             let _p = sem.acquire_owned().await.expect("semaphore");
             let log = Arc::new(log::Log::console_only(&t.server(), true));
             let host = t.host();
             let res: Result<String> = async {
                 let http = vim::build_http(&host, t.port, t.ip, &tls, timeout)?;
+                if source == collect::Source::Vcd {
+                    return vcd::check(&t, &http, log.clone()).await;
+                }
                 let v = vim::Vim::new(http, &host, t.port, log.clone());
                 let sc = v.retrieve_service_content().await?;
                 let root = sc.root_folder.clone().ok_or_else(|| anyhow!("no root folder"))?;

@@ -1,0 +1,4 @@
+# VEAT Collector VMware Cloud Director list (keep this file private: chmod 600)
+# collect with --source vcd; username: a provider account of the System organization
+fqdn,ip,username,password
+vcd01.example.local,10.0.0.20,svc-veat@System,ChangeMe!

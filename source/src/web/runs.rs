@@ -25,6 +25,9 @@ fn local() -> String {
 #[serde(deny_unknown_fields)]
 pub struct CollectOptions {
     pub input: String,
+    /// "vcenter" (default) or "vcd" (VMware Cloud Director).
+    #[serde(default = "d_source")]
+    pub source: String,
     #[serde(default)]
     pub output: String,
     #[serde(default = "d_parallel")]
@@ -122,6 +125,8 @@ impl Default for CollectOptions {
 #[serde(deny_unknown_fields)]
 pub struct CheckOptions {
     pub input: String,
+    #[serde(default = "d_source")]
+    pub source: String,
     #[serde(default = "d_parallel")]
     pub parallel: usize,
     #[serde(default = "yes")]
@@ -132,6 +137,23 @@ pub struct CheckOptions {
     pub timeout: u64,
     #[serde(default)]
     pub use_env_proxy: bool,
+}
+
+fn d_source() -> String {
+    "vcenter".into()
+}
+
+/// `--source vcd` for a Cloud Director list; nothing for vCenter (the default).
+fn source_args(s: &str, a: &mut Vec<String>) -> Result<bool> {
+    match s.trim() {
+        "" | "vcenter" => Ok(false),
+        "vcd" => {
+            a.push("--source".into());
+            a.push("vcd".into());
+            Ok(true)
+        }
+        other => bail!("unknown source '{other}' (vcenter or vcd)"),
+    }
 }
 
 fn range<T: PartialOrd + std::fmt::Display>(name: &str, v: T, lo: T, hi: T) -> Result<()> {
@@ -190,6 +212,7 @@ pub fn collect_args(cfg: &WebConfig, o: &CollectOptions, run_id: &str) -> Result
         cfg.exports().join(o.output.trim())
     };
     let mut a: Vec<String> = vec!["collect".into(), "--events".into(), "-i".into(), input.display().to_string(), "-o".into(), out.display().to_string()];
+    let vcd = source_args(&o.source, &mut a)?;
     a.push("--parallel".into());
     a.push(o.parallel.to_string());
     tls_args(cfg, o.verify_tls, &o.ca, o.timeout, o.use_env_proxy, &mut a)?;
@@ -208,12 +231,13 @@ pub fn collect_args(cfg: &WebConfig, o: &CollectOptions, run_id: &str) -> Result
             map = Some(m);
         }
     }
+    // Tags, custom attributes, file info, VM batching and health thresholds are vCenter options.
     for (on, flag) in [
         (o.csv, "--csv"),
         (!o.xlsx, "--no-xlsx"),
-        (o.exclude_tags, "--exclude-tags"),
-        (o.exclude_custom_annotations, "--exclude-custom-annotations"),
-        (o.get_file_info, "--get-file-info"),
+        (o.exclude_tags && !vcd, "--exclude-tags"),
+        (o.exclude_custom_annotations && !vcd, "--exclude-custom-annotations"),
+        (o.get_file_info && !vcd, "--get-file-info"),
     ] {
         if on {
             a.push(flag.into());
@@ -249,7 +273,7 @@ pub fn collect_args(cfg: &WebConfig, o: &CollectOptions, run_id: &str) -> Result
         ("--health-vcpu-per-core", o.health_vcpu_per_core.to_string(), defaults::HEALTH_VCPU_PER_CORE.to_string()),
         ("--health-vms-per-datastore", o.health_vms_per_datastore.to_string(), defaults::HEALTH_VMS_PER_DATASTORE.to_string()),
     ] {
-        if v != def {
+        if v != def && !vcd {
             a.push(flag.into());
             a.push(v);
         }
@@ -285,6 +309,7 @@ pub fn check_args(cfg: &WebConfig, o: &CheckOptions) -> Result<Vec<String>> {
     let input = store::named(&cfg.inputs(), &o.input, "csv").map_err(|_| anyhow!("choose a vCenter list (the selected one does not exist)"))?;
     range("vCenters at the same time", o.parallel, 1, 50)?;
     let mut a: Vec<String> = vec!["check".into(), "--events".into(), "-i".into(), input.display().to_string(), "--parallel".into(), o.parallel.to_string()];
+    source_args(&o.source, &mut a)?;
     tls_args(cfg, o.verify_tls, &o.ca, o.timeout, o.use_env_proxy, &mut a)?;
     Ok(a)
 }

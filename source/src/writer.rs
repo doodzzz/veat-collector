@@ -10,8 +10,16 @@ use std::path::{Path, PathBuf};
 
 const MAX_ROWS: u32 = 1_048_575; // data rows below the header
 
+/// One worksheet of a workbook layout: name, column headers and which columns hold dates.
+pub struct SheetDef {
+    pub name: String,
+    pub headers: Vec<String>,
+    pub dates: Vec<bool>,
+}
+
 pub struct Book {
     wb: Option<Workbook>,
+    names: Vec<String>,
     csv: Vec<csv::Writer<BufWriter<File>>>,
     pub headers: Vec<Vec<String>>,
     date_cols: Vec<Vec<bool>>,
@@ -28,13 +36,24 @@ pub struct Book {
 }
 
 impl Book {
+    /// The vCenter workbook (`schema::ALL`).
     pub fn create(xlsx_path: &Path, csv_dir: Option<&Path>, tmpdir: &Path, dynamic: &Dynamic, write_xlsx: bool) -> Result<Book> {
-        let headers: Vec<Vec<String>> = ALL.iter().map(|s| schema::headers(*s, dynamic)).collect();
-        let date_cols: Vec<Vec<bool>> = ALL
+        let defs = ALL
             .iter()
-            .zip(headers.iter())
-            .map(|(s, hs)| hs.iter().map(|h| schema::is_date_column(*s, h)).collect())
+            .map(|s| {
+                let headers = schema::headers(*s, dynamic);
+                let dates = headers.iter().map(|h| schema::is_date_column(*s, h)).collect();
+                SheetDef { name: s.name().to_string(), headers, dates }
+            })
             .collect();
+        Book::create_defs(xlsx_path, csv_dir, tmpdir, defs, write_xlsx)
+    }
+
+    /// A workbook with the given sheets (the Cloud Director workbook).
+    pub fn create_defs(xlsx_path: &Path, csv_dir: Option<&Path>, tmpdir: &Path, defs: Vec<SheetDef>, write_xlsx: bool) -> Result<Book> {
+        let names: Vec<String> = defs.iter().map(|d| d.name.clone()).collect();
+        let n = defs.len();
+        let (headers, date_cols): (Vec<Vec<String>>, Vec<Vec<bool>>) = defs.into_iter().map(|d| (d.headers, d.dates)).unzip();
         let fmt_header = Format::new().set_bold();
         let fmt_date = Format::new().set_num_format("yyyy/mm/dd hh:mm:ss");
         let mut wb = None;
@@ -46,9 +65,9 @@ impl Book {
                 .set_comment(concat!("Produced by VEAT-Collector ", env!("CARGO_PKG_VERSION")))
                 .set_company("");
             w.set_properties(&props);
-            for (i, s) in ALL.iter().enumerate() {
+            for (i, name) in names.iter().enumerate() {
                 let ws = w.add_worksheet_with_low_memory();
-                ws.set_name(s.name())?;
+                ws.set_name(name)?;
                 for (c, h) in headers[i].iter().enumerate() {
                     ws.write_string_with_format(0, c as u16, h, &fmt_header)?;
                 }
@@ -63,8 +82,8 @@ impl Book {
             let tmp = PathBuf::from(tmp);
             let _ = std::fs::remove_dir_all(&tmp);
             std::fs::create_dir_all(&tmp).with_context(|| format!("cannot create {}", tmp.display()))?;
-            for (i, s) in ALL.iter().enumerate() {
-                let f = File::create(tmp.join(schema::csv_name(*s)))?;
+            for (i, name) in names.iter().enumerate() {
+                let f = File::create(tmp.join(format!("{}_tab{name}.csv", schema::PRODUCT)))?;
                 let mut w = csv::WriterBuilder::new().quote_style(csv::QuoteStyle::Necessary).from_writer(BufWriter::new(f));
                 w.write_record(&headers[i])?;
                 csv.push(w);
@@ -75,10 +94,11 @@ impl Book {
         let tmp_path = xlsx_path.with_extension("xlsx.partial");
         Ok(Book {
             wb,
+            names,
             csv,
-            next_row: vec![1; ALL.len()],
+            next_row: vec![1; n],
             widths,
-            truncated: vec![false; ALL.len()],
+            truncated: vec![false; n],
             headers,
             date_cols,
             fmt_header,
@@ -91,10 +111,14 @@ impl Book {
     }
 
     pub fn row(&mut self, sheet: Sheet, cells: &[Cell]) -> Result<()> {
-        let si = sheet.idx();
+        self.row_at(sheet.idx(), cells)
+    }
+
+    /// A row of the `si`-th sheet of the layout.
+    pub fn row_at(&mut self, si: usize, cells: &[Cell]) -> Result<()> {
         let ncols = self.headers[si].len();
         if cells.len() != ncols {
-            return Err(anyhow!("internal: {} row has {} cells for {} columns", sheet.name(), cells.len(), ncols));
+            return Err(anyhow!("internal: {} row has {} cells for {} columns", self.names[si], cells.len(), ncols));
         }
         if let Some(w) = self.csv.get_mut(si) {
             let rec: Vec<String> = cells.iter().map(|c| c.to_csv()).collect();
@@ -149,8 +173,8 @@ impl Book {
         Ok(())
     }
 
-    pub fn truncated_sheets(&self) -> Vec<&'static str> {
-        ALL.iter().zip(&self.truncated).filter(|(_, t)| **t).map(|(s, _)| s.name()).collect()
+    pub fn truncated_sheets(&self) -> Vec<String> {
+        self.names.iter().zip(&self.truncated).filter(|(_, t)| **t).map(|(s, _)| s.clone()).collect()
     }
 
     /// Finish and save. Returns (xlsx path if written).
@@ -165,7 +189,7 @@ impl Book {
         }
         self.finished = true;
         let Some(mut wb) = self.wb.take() else { return Ok(None) };
-        for (si, _) in ALL.iter().enumerate() {
+        for si in 0..self.names.len() {
             let ws = wb.worksheet_from_index(si)?;
             let ncols = self.headers[si].len() as u16;
             let last = (self.next_row[si] - 1).max(1);

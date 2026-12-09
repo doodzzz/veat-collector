@@ -66,6 +66,9 @@ pub struct VcSummary {
     pub hosts: u64,
     pub message: String,
     pub anonymized: bool,
+    /// "vcd" for a Cloud Director folder.
+    pub source: String,
+    pub orgs: u64,
 }
 
 fn mtime(m: &std::fs::Metadata) -> i64 {
@@ -89,9 +92,13 @@ fn kind(name: &str, dir: bool) -> &'static str {
 /// older exports keep showing up as "latest").
 const LEGACY_PREFIX: &str = "RVTools_export_all_";
 
-/// Export stamp in a name: VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS(.xlsx|_csv)
+/// Export stamp in a name: VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS(.xlsx|_csv), or the
+/// Cloud Director workbook VEAT-Collector_vcd_export_….
 pub fn stamp_of(name: &str) -> Option<&str> {
-    let rest = name.strip_prefix(crate::schema::export_prefix().as_str()).or_else(|| name.strip_prefix(LEGACY_PREFIX))?;
+    let rest = name
+        .strip_prefix(crate::schema::export_prefix().as_str())
+        .or_else(|| name.strip_prefix(crate::schema::vcd_export_prefix().as_str()))
+        .or_else(|| name.strip_prefix(LEGACY_PREFIX))?;
     if rest.len() < 19 {
         return None;
     }
@@ -136,6 +143,8 @@ fn vc_summary(p: &Path) -> VcSummary {
         s.hosts = v["hosts"].as_u64().unwrap_or(0);
         s.message = v["message"].as_str().unwrap_or("").to_string();
         s.anonymized = v["anonymized"].as_bool().unwrap_or(false);
+        s.source = v["source"].as_str().unwrap_or("").to_string();
+        s.orgs = v["orgs"].as_u64().unwrap_or(0);
     }
     s
 }
@@ -388,6 +397,7 @@ mod tests {
         assert_eq!(stamp_of("VEAT-Collector_export_all_2026-12-05_13.51.03_csv"), Some("2026-12-05_13.51.03"));
         assert_eq!(stamp_of("VEAT-Collector_export_all_2026-12-05_13.51.03.xlsx.partial"), None);
         assert_eq!(stamp_of("VEAT-Collector_export_all_x.xlsx"), None);
+        assert_eq!(stamp_of("VEAT-Collector_vcd_export_2026-12-09_18.00.00.xlsx"), Some("2026-12-09_18.00.00"));
         assert_eq!(stamp_of(&format!("{LEGACY_PREFIX}2026-12-05_13.51.03.xlsx")), Some("2026-12-05_13.51.03"));
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("exports");
