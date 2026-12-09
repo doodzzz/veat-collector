@@ -3,6 +3,7 @@
 
 use crate::anon::Anon;
 use crate::cell::Cell;
+use crate::disks;
 use crate::gpu;
 use crate::health::{Health, Thresholds};
 use crate::inv::{sort_key, Inv};
@@ -24,6 +25,7 @@ pub struct HostOut {
     pub port: Rows,
     pub vmk: Rows,
     pub multipath: Rows,
+    pub disks: Rows,
     /// (host id, port group name) -> vSwitch name (for vNetwork "Switch").
     pub pg_switch: HashMap<(String, String), String>,
     pub count: usize,
@@ -55,6 +57,7 @@ pub fn host_paths(api: &str) -> Vec<&'static str> {
         "config.consoleReservation",
         "config.vsanHostConfig",
         "configManager.advancedOption",
+        "configManager.storageSystem",
         "configIssue",
     ];
     if api_at_least(api, "4.0") {
@@ -204,6 +207,56 @@ pub async fn collect_hosts(
         }
     }
 
+    // Mem.TierNvmePct (memory tiering ratio) on hosts that know it, in its own call so an older
+    // host can never cost the ATS columns.
+    let mut tier_pct: HashMap<String, i64> = HashMap::new();
+    let tmgrs: Vec<MoRef> = hosts
+        .iter()
+        .filter(|h| disks::knows_tier_pct(h))
+        .filter_map(|h| h.get("configManager.advancedOption").and_then(MoRef::from_node))
+        .collect();
+    if !tmgrs.is_empty() {
+        let k = "setting[\"Mem.TierNvmePct\"]";
+        let r = vim
+            .retrieve_objects(&tmgrs, "OptionManager", &[k], 500, |o| {
+                if let Some(v) = o.get(k).and_then(|n| n.i("value")) {
+                    tier_pct.insert(o.obj.id.clone(), v);
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(e) = r {
+            vim.log.debug(format!("Mem.TierNvmePct not readable: {e}"));
+        }
+    }
+
+    // Partitions of the local disks and NVMe devices (vHostDisk "Used by").
+    let tp = std::time::Instant::now();
+    let parts = disks::partitions(vim, &hosts).await;
+    vim.log.debug(format!("vHostDisk: partitions of {} host(s) read ({} ms)", parts.len(), tp.elapsed().as_millis()));
+
+    // VMFS extents per host: device canonical name -> datastore names mounted on that host.
+    let mut vmfs: HashMap<String, HashMap<String, Vec<String>>> = HashMap::new();
+    for ds in &inv.datastores {
+        let ds_name = inv.name(&ds.obj.id);
+        let extents: Vec<&Node> = ds.get("info").map(|x| x.at_all("vmfs.extent")).unwrap_or_default();
+        if extents.is_empty() {
+            continue;
+        }
+        for m in ds.get("host").map(|hn| hn.children.iter().collect::<Vec<_>>()).unwrap_or_default() {
+            let Some(hid) = m.s("key") else { continue };
+            for e in &extents {
+                if let Some(disk) = e.s("diskName") {
+                    let v = vmfs.entry(hid.to_string()).or_default().entry(disk.to_string()).or_default();
+                    if !v.contains(&ds_name) {
+                        v.push(ds_name.clone());
+                    }
+                }
+            }
+        }
+    }
+    let no_vmfs: HashMap<String, Vec<String>> = HashMap::new();
+
     // Host certificate details (HostCertificateManager.certificateInfo).
     let mut certs: HashMap<String, Node> = HashMap::new();
     let cms: Vec<MoRef> = hosts.iter().filter_map(|h| h.get("configManager.certificateManager").and_then(MoRef::from_node)).collect();
@@ -286,6 +339,8 @@ pub async fn collect_hosts(
         r.push(Cell::int(util::pct(qs.and_then(|x| x.i("overallCpuUsage")).unwrap_or(0) as f64, cpu_cap)));
         r.push(Cell::int(mem_mib));
         r.push(Cell::txt(hwf.and_then(|x| x.s("memoryTieringType"))));
+        let pct = h.get("configManager.advancedOption").and_then(|m| tier_pct.get(&m.text)).copied();
+        r.extend(disks::tier_cells(hwf, pct));
         r.push(Cell::int(util::pct(qs.and_then(|x| x.i("overallMemoryUsage")).unwrap_or(0) as f64, mem_mib.unwrap_or(0) as f64)));
         r.push(Cell::I(mib(h.get("config.consoleReservation").and_then(|x| x.i("serviceConsoleReserved"))).unwrap_or(0)));
         let pnics: Vec<&Node> = net.map(|n| n.all("pnic").collect()).unwrap_or_default();
@@ -450,6 +505,9 @@ pub async fn collect_hosts(
             r.extend(sdk.iter().cloned());
             out.nic.push((format!("{sk}\u{0}{i:06}"), r));
         }
+
+        // ---- vHostDisk ----
+        out.disks.extend(disks::rows(h, &loc, &sk, &sdk, vmfs.get(id).unwrap_or(&no_vmfs), parts.get(id)));
 
         // ---- vHostGPU (the VMs using each GPU are added after the VM pass) ----
         let gpus = gpu::host_gpus(h, inv, &loc, &sk, &sdk, &mut out.gpu_index);

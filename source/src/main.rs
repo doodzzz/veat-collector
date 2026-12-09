@@ -3,6 +3,7 @@
 mod anon;
 mod cloud;
 mod cell;
+mod disks;
 mod collect;
 mod compare;
 mod defaults;

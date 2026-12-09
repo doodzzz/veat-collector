@@ -40,6 +40,7 @@ pub enum Sheet {
     VFileInfo,
     VHostGpu,
     VVmGpu,
+    VHostDisk,
     VSupervisor,
     VSupervisorNet,
     VSupervisorService,
@@ -55,7 +56,7 @@ pub enum Sheet {
     VMetaData,
 }
 
-pub const ALL: [Sheet; 40] = [
+pub const ALL: [Sheet; 41] = [
     Sheet::VInfo,
     Sheet::VCpu,
     Sheet::VMemory,
@@ -83,6 +84,7 @@ pub const ALL: [Sheet; 40] = [
     Sheet::VFileInfo,
     Sheet::VHostGpu,
     Sheet::VVmGpu,
+    Sheet::VHostDisk,
     Sheet::VSupervisor,
     Sheet::VSupervisorNet,
     Sheet::VSupervisorService,
@@ -131,6 +133,7 @@ impl Sheet {
             Sheet::VFileInfo => "vFileInfo",
             Sheet::VHostGpu => "vHostGPU",
             Sheet::VVmGpu => "vVMGPU",
+            Sheet::VHostDisk => "vHostDisk",
             Sheet::VSupervisor => "vSupervisor",
             Sheet::VSupervisorNet => "vSupervisorNet",
             Sheet::VSupervisorService => "vSupervisorService",
@@ -342,7 +345,8 @@ pub fn headers(sheet: Sheet, d: &Dynamic) -> Vec<String> {
             let mut h = v(&[
                 "Host", "Datacenter", "Cluster", "Config status", "Compliance Check State", "in Maintenance Mode",
                 "in Quarantine Mode", "vSAN Fault Domain Name", "CPU Model", "Speed", "HT Available", "HT Active", "# CPU",
-                "Cores per CPU", "# Cores", "CPU usage %", "# Memory", "Memory Tiering Type", "Memory usage %", "Console",
+                "Cores per CPU", "# Cores", "CPU usage %", "# Memory", "Memory Tiering Type", "Memory Tier NVMe MiB",
+                "Memory Tier NVMe %", "Persistent Memory MiB", "Memory usage %", "Console",
                 "# NICs", "# HBAs", "# VMs total", "# VMs", "VMs per Core", "# vCPUs", "vCPUs per Core", "vRAM",
                 "VM Used memory", "VM Memory Swapped", "VM Memory Ballooned", "VMotion support", "Storage VMotion support",
                 "Current EVC", "Max EVC", "Assigned License(s)", "ATS Heartbeat", "ATS Locking", "Current CPU power man. policy",
@@ -451,6 +455,15 @@ pub fn headers(sheet: Sheet, d: &Dynamic) -> Vec<String> {
                 "3D renderer", "Graphics memory MiB",
             ]));
             h.extend(vm_tail(d, false, false));
+            h
+        }
+        Sheet::VHostDisk => {
+            let mut h = v(&[
+                "Host", "Datacenter", "Cluster", "Device", "Display name", "NVMe", "Local", "SSD", "Transport", "Adapter",
+                "Adapter model", "Driver", "Vendor", "Model", "Revision", "Serial #", "Capacity MiB", "Block size",
+                "Oper. State", "Partitions", "Used by", "Datastores", "vSAN", "Memory tier",
+            ]);
+            h.extend(sdk());
             h
         }
         Sheet::VSupervisor => {

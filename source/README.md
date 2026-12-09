@@ -1,9 +1,16 @@
-# VEAT Collector 1.6.1
+# VEAT Collector 1.7.0
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
 one, an **inventory workbook in the layout VEAT imports**
 (`VEAT-Collector_export_all_<date>.xlsx`). Written in Rust; one self-contained binary for
 Photon OS (no Python, no OpenSSL, no Windows).
+
+Since 1.7.0: **host storage devices** — a new sheet, `vHostDisk` (every local disk and
+every NVMe device of every host: size, transport, adapter, model, partitions and what
+already uses it: vSAN, VMFS, an NVMe memory tier or ESX itself), and the host's **memory
+tiering** settings on vHost (NVMe tier size, `Mem.TierNvmePct`, persistent memory). VEAT
+uses them to tell whether a cluster can turn on NVMe memory tiering. See *Host storage
+devices* below.
 
 Since 1.6.0: **GPUs** — two new sheets, `vHostGPU` (every physical GPU of every host:
 model, vendor, PCI IDs, memory, graphics mode, passthrough, SR-IOV, vGPU profiles and the
@@ -350,6 +357,23 @@ in plain words, for example:
 For support, `VEAT_COLLECTOR_TRACE=1 veat-collector collect …` also writes the raw SOAP
 responses (never the requests, which carry the password) into the debug log.
 
+## Host storage devices
+
+Collected on every run; nothing extra to grant (the Read-only role is enough). One row
+per local disk and per NVMe device (local or over a fabric) of each host; SAN LUNs are left
+out (vMultiPath lists the ones that back datastores).
+
+| Sheet | One row per | Columns |
+| --- | --- | --- |
+| `vHostDisk` | local disk or NVMe device of a host | Host, datacenter, cluster, device (canonical name), display name, NVMe, local, SSD, transport (`PCIe`, `Block`, `SAS`, `TCP`, `RDMA`, `Fibre Channel` …), adapter (vmhba), adapter model, driver, vendor, model, revision, serial number, capacity, block size, operational state, number of partitions, used by (`Free`, `vSAN`, `VMFS`, `Memory tier`, `ESX system`, `VFFS`, `Other partitions`), VMFS datastores on it, vSAN role (`OSA cache`, `OSA capacity`, `ESA`) and whether it holds an NVMe memory tier partition |
+
+* Partitions come from `RetrieveDiskPartitionInfo`, one call per host for its listed
+  devices. When a host's partitions cannot be read, `Used by` stays empty for it (unknown,
+  not free) and the run logs one warning.
+* vHost has three columns more after `Memory Tiering Type`: `Memory Tier NVMe MiB` (the
+  NVMe tier ESX reports), `Memory Tier NVMe %` (the `Mem.TierNvmePct` setting, ESX 8.0
+  Update 3 and later) and `Persistent Memory MiB`.
+
 ## GPUs and adapter models
 
 Collected on every run from what vCenter already knows about the hosts' PCI devices; no
@@ -420,7 +444,7 @@ or to NSX, and nothing is changed.
 | --- | --- | --- |
 | VM names | `vm-<12 hex>` | VM name everywhere, the VM's DNS name, VM folder and file names inside datastore paths (`Path`, disk paths, snapshot files, vFileInfo), vHealth. A VMware Cloud Director suffix ` (uuid)` is kept, so VEAT's VCD view still works. |
 | VM IP addresses | prefix-preserving pseudo addresses | `Primary IP Address`, vNetwork IPv4/IPv6 |
-| ESX host names | `esx-<12 hex>` (an IP used as a name is mapped like an IP) | every Host column, standalone-host names in resource pool paths, datastore host lists, dvSwitch members, vMultiPath, vHostGPU, vHealth |
+| ESX host names | `esx-<12 hex>` (an IP used as a name is mapped like an IP) | every Host column, standalone-host names in resource pool paths, datastore host lists, dvSwitch members, vMultiPath, vHostGPU, vHostDisk, vHealth |
 | ESX IP addresses | prefix-preserving pseudo addresses | vSC_VMK IP, IPv6 and gateways |
 | Supervisor addresses | prefix-preserving pseudo addresses; a DNS name becomes `sv-<12 hex>` (ports and `https://` are kept) | vSupervisor API endpoint, API server management and cluster endpoints, API server DNS names, API servers, control plane starting IP, gateway and floating IP |
 
@@ -491,7 +515,7 @@ Rust 1.97 and zig as linker (`--glibc217`) so that it runs on glibc 2.17 and new
 
 | File | Content |
 | --- | --- |
-| `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (40 sheets: 27 inventory sheets, 2 GPU sheets and 11 Supervisor/VPC sheets). |
+| `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (41 sheets: 27 inventory sheets, 2 GPU sheets, the host storage devices and 11 Supervisor/VPC sheets). |
 | `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS_csv/VEAT-Collector_tab<sheet>.csv` | With `--csv`: one CSV per sheet (1.0.0 wrote them to `csv/`). |
 | `veat-collector-debug.log` | Debug log (appended on every run, uploads and retention included). |
 | `collection-summary.json` | Status, counts, timings, warnings, account and whether it has the Read-only role. |

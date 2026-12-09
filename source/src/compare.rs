@@ -63,7 +63,8 @@ fn key_columns(sheet: &str) -> &'static [&'static str] {
 
 /// Columns the collector adds to a reference sheet on purpose (reported, not counted as differences).
 fn addition(sheet: &str, col: &str) -> bool {
-    sheet == "vNIC" && matches!(col, "Model" | "Vendor" | "VID" | "DID" | "SVID" | "SSID")
+    (sheet == "vNIC" && matches!(col, "Model" | "Vendor" | "VID" | "DID" | "SVID" | "SSID"))
+        || (sheet == "vHost" && matches!(col, "Memory Tier NVMe MiB" | "Memory Tier NVMe %" | "Persistent Memory MiB"))
 }
 
 /// Columns whose values legitimately differ between two collections taken at different times.
@@ -175,10 +176,13 @@ pub fn run(rv: &Path, ours: &Path, values: bool) -> Result<i32> {
             let pos = crate::schema::ALL.iter().position(|s| s.name() == name);
             let sv = pos.is_some_and(|i| i >= crate::schema::Sheet::VSupervisor.idx() && i <= crate::schema::Sheet::VIpBlock.idx());
             let gpu = pos.is_some_and(|i| i == crate::schema::Sheet::VHostGpu.idx() || i == crate::schema::Sheet::VVmGpu.idx());
+            let disk = pos.is_some_and(|i| i == crate::schema::Sheet::VHostDisk.idx());
             if sv {
                 println!("[{name}] only in the collector export (Supervisor/VPC sheet, not a difference)");
             } else if gpu {
                 println!("[{name}] only in the collector export (GPU sheet, not a difference)");
+            } else if disk {
+                println!("[{name}] only in the collector export (host storage devices, not a difference)");
             } else {
                 println!("[{name}] only in the collector export");
             }

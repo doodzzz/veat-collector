@@ -352,7 +352,13 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
             .await
             .context("cannot read ESX hosts")?;
         out.hosts = hosts.count;
-        log.info(format!("hosts: {} read, {} GPU(s) ({} ms)", hosts.count, hosts.gpus.len(), th.elapsed().as_millis()));
+        log.info(format!(
+            "hosts: {} read, {} GPU(s), {} local disk(s) / NVMe device(s) ({} ms)",
+            hosts.count,
+            hosts.gpus.len(),
+            hosts.disks.len(),
+            th.elapsed().as_millis()
+        ));
 
         // 8. VMs, streamed in name order.
         events::progress(&vc, "vms", 0, inv.vms.len());
@@ -394,6 +400,7 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
         }
         out.gpus = hosts.gpus.len();
         put(&mut book, Sheet::VHostGpu, gpu::host_rows(hosts.gpus, &gpu_users))?;
+        put(&mut book, Sheet::VHostDisk, hosts.disks)?;
         let wr = wcp::rows(&wcp_data, &inv, o.anon.as_deref(), &mut health);
         put(&mut book, Sheet::VSupervisor, wr.supervisor)?;
         put(&mut book, Sheet::VSupervisorNet, wr.network)?;

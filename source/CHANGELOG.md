@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.7.0 (2026-12-09)
+
+Host storage devices, for VEAT's NVMe memory tiering assessment.
+
+- **vHostDisk** (new sheet): every local disk and every NVMe device of every host — device,
+  display name, NVMe, local, SSD, transport (PCIe, Block, SAS, TCP, RDMA, Fibre Channel …),
+  adapter with its model and driver, vendor, model, revision, serial number, capacity,
+  block size, operational state, number of partitions, what uses it (`Free`, `vSAN`,
+  `VMFS`, `Memory tier`, `ESX system`, `VFFS`, `Other partitions`), the VMFS datastores on
+  it, the vSAN role (OSA cache / capacity, ESA) and whether it holds an NVMe memory tier
+  partition. SAN LUNs are not listed.
+- **vHost**: `Memory Tier NVMe MiB`, `Memory Tier NVMe %` (`Mem.TierNvmePct`, ESX 8.0 U3 and
+  later) and `Persistent Memory MiB`, after `Memory Tiering Type`. VEAT ignores columns it
+  does not know; `compare` lists them as collector additions.
+- Partitions are read with `RetrieveDiskPartitionInfo` (System.Read, one call per host, eight
+  hosts at a time); if a host's partitions cannot be read, its `Used by` stays empty and the
+  run logs a warning. Two host properties more (`configManager.storageSystem` and the
+  `Mem.TierNvmePct` setting); the Read-only role is still enough.
+- 41 sheets in all. `compare` reports vHostDisk as a collector-only sheet.
+
 ## 1.6.1 (2026-12-09)
 
 - **About** page on the web (Administration › About): version, "VEAT Collector is Designed
