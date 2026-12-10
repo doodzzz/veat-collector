@@ -191,7 +191,7 @@ fn tls_args(cfg: &WebConfig, verify: bool, ca: &[String], timeout: u64, env_prox
 
 /// Validates the options and turns them into `collect` arguments.
 pub fn collect_args(cfg: &WebConfig, o: &CollectOptions, run_id: &str) -> Result<(Vec<String>, PathBuf, Option<PathBuf>)> {
-    let input = store::named(&cfg.inputs(), &o.input, "csv").map_err(|_| anyhow!("choose a vCenter list (the selected one does not exist)"))?;
+    let input = store::named(&cfg.inputs(), &o.input, "csv").map_err(|_| anyhow!("choose a list (the selected one does not exist)"))?;
     range("vCenters at the same time", o.parallel, 1, 50)?;
     range("VMs per request", o.vm_batch, 1, 1000)?;
     range("VM requests in flight", o.vm_parallel, 1, 16)?;
@@ -306,7 +306,7 @@ pub fn upload_args(cfg: &WebConfig, o: &UploadOptions) -> Result<Vec<String>> {
 }
 
 pub fn check_args(cfg: &WebConfig, o: &CheckOptions) -> Result<Vec<String>> {
-    let input = store::named(&cfg.inputs(), &o.input, "csv").map_err(|_| anyhow!("choose a vCenter list (the selected one does not exist)"))?;
+    let input = store::named(&cfg.inputs(), &o.input, "csv").map_err(|_| anyhow!("choose a list (the selected one does not exist)"))?;
     range("vCenters at the same time", o.parallel, 1, 50)?;
     let mut a: Vec<String> = vec!["check".into(), "--events".into(), "-i".into(), input.display().to_string(), "--parallel".into(), o.parallel.to_string()];
     source_args(&o.source, &mut a)?;

@@ -181,7 +181,7 @@ const NAV = [
   ['#/collect', 'play', 'New collection'],
   ['#/schedules', 'calendar', 'Schedules'],
   ['Configuration'],
-  ['#/inputs', 'list', 'vCenter lists'],
+  ['#/inputs', 'list', 'Data Sources'],
   ['#/certificates', 'certificate', 'Certificates'],
   ['#/anonymization', 'shield-check', 'Anonymization'],
   ['#/uploads', 'upload-cloud', 'Uploads'],
@@ -543,7 +543,7 @@ async function pageRuns(el) {
     <td>${r.kind === 'upload' ? esc((r.options?.paths || []).map((x) => x === '.' ? 'all exports' : x).join(', ')) : esc(r.input)}</td><td>${statusHtml(r.status)}</td><td>${esc(runSummary(r))}</td><td class="nowrap">${r.finished ? fmtDur(r.seconds) : ''}</td>
     <td class="act">${['running', 'starting', 'stopping'].includes(r.status) ? `<button class="btn btn-sm btn-link" data-stop="${esc(r.id)}">${ic('stop')}Stop</button>` : `<button class="btn btn-sm btn-link" data-del="${esc(r.id)}">${ic('trash')}Remove</button>`}</td></tr>`).join('');
   el.innerHTML = `${head('Runs', 'Collections, connection tests and uploads started from this page or by a schedule. Removing a run here keeps its exported files.', `<a class="btn btn-primary" href="#/collect">${ic('play')}New collection</a><button class="btn btn-outline btn-icon" id="refresh" title="Refresh">${ic('refresh')}</button>`)}
-    ${runs.length ? `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>Started</th><th>Type</th><th>vCenter list / folders</th><th>Status</th><th>Result</th><th>Duration</th><th class="right"></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyBox('history', 'No runs yet.', '<p><a class="btn btn-primary" href="#/collect">Start a collection</a></p>')}`;
+    ${runs.length ? `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>Started</th><th>Type</th><th>List / folders</th><th>Status</th><th>Result</th><th>Duration</th><th class="right"></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyBox('history', 'No runs yet.', '<p><a class="btn btn-primary" href="#/collect">Start a collection</a></p>')}`;
   $('#refresh', el).onclick = () => route();
   $$('[data-del]', el).forEach((b) => { b.onclick = async () => { if (await confirmBox('Remove run', 'Remove this run from the list? Its exported files stay in Exports.', 'Remove')) { try { await api('DELETE', `/api/runs/${b.dataset.del}`); route(); } catch (e) { toast(e.message, 'error'); } } }; });
   $$('[data-stop]', el).forEach((b) => { b.onclick = () => stopRun(b.dataset.stop); });
@@ -736,12 +736,12 @@ async function collectForm(el, sched) {
       </div>`;
   el.innerHTML = `${sched ? head(sched.id ? `Schedule: ${sched.name}` : 'New schedule', 'When to run, and every option of <span class="mono">veat-collector collect</span> for each run.') : head('New collection', 'Every option of <span class="mono">veat-collector collect</span>. The defaults match the command line.')}
     ${running ? alertBox('warn', `Collection <a href="#/runs/${esc(running.id)}">${esc(running.id)}</a> is still running. One collection runs at a time.`) : ''}
-    ${usable.length ? '' : alertBox('info', 'Upload a vCenter list first: <a href="#/inputs">vCenter lists</a>.')}
+    ${usable.length ? '' : alertBox('info', 'Upload a list of vCenters or Cloud Directors first: <a href="#/inputs">Data Sources</a>.')}
     <div class="form-grid"><form class="clr-form clr-form-horizontal v-form" id="cf" novalidate>
       ${schedSet}
       <div class="fieldset"><h3>${ic('list')}Source</h3><p class="hint">The list holds FQDN, IP, user name and password per vCenter or Cloud Director (up to 50 collected at the same time).</p>
         ${field('o-source', 'Collect from', select('o-source', [['vcenter', 'vCenter Server'], ['vcd', 'VMware Cloud Director']], d.source || 'vcenter'), '<span id="src-hint"></span>')}
-        ${field('o-input', 'List', select('o-input', usable.length ? usable.map((i) => [i.name, `${i.name} (${plural(i.vcenters, 'vCenter')})`]) : [['', 'No vCenter list uploaded']], want || (sched && d.input) || usable[0]?.name || ''), '<a href="#/inputs">Upload or manage lists</a>')}
+        ${field('o-input', 'List', select('o-input', usable.length ? usable.map((i) => [i.name, `${i.name} (${plural(i.vcenters, 'server')})`]) : [['', 'No list uploaded']], want || (sched && d.input) || usable[0]?.name || ''), '<a href="#/inputs">Upload or manage lists</a>')}
         ${field('o-parallel', 'Servers at the same time', `<input class="clr-input" type="number" id="o-parallel" min="1" max="50" value="${d.parallel}">`, '1 to 50')}
       </div>
       <div class="fieldset"><h3>${ic('lock')}Connection</h3>
@@ -834,7 +834,7 @@ async function collectForm(el, sched) {
     $('#src-hint', el).innerHTML = vcd
       ? 'A provider account of the System organization (<span class="mono">name@System</span>; the bare name gets <span class="mono">@System</span>) reads the provider configuration and every tenant.'
       : 'An account that sees the whole inventory (the Read-only role at the root is enough).';
-    $('#xlsx-hint', el).innerHTML = vcd ? 'VEAT-Collector_vcd_export_&lt;date&gt;.xlsx: provider and tenant sheets.' : `VEAT-Collector_export_all_&lt;date&gt;.xlsx, ${esc(m.sheets || '')} sheets.`;
+    $('#xlsx-hint', el).innerHTML = vcd ? 'VEAT-Collector_vcd_export_&lt;Cloud Director&gt;_&lt;date&gt;.xlsx: provider and tenant sheets.' : `VEAT-Collector_export_all_&lt;vCenter&gt;_&lt;date&gt;.xlsx, ${esc(m.sheets || '')} sheets.`;
     $('#keep-opts', el).classList.toggle('hidden', !v('o-keepon').checked);
     $('#cli', el).textContent = cliPreview(o, m, dests);
     $('#dest', el).textContent = `${m.exports_dir}${o.output ? `/${o.output}` : ''}`;
@@ -871,7 +871,7 @@ async function collectForm(el, sched) {
       setErr(el, 's-name', sc.name ? '' : 'Give the schedule a name');
       setErr(el, 's-days', sc.frequency === 'weekly' && !sc.weekdays.length ? 'Choose at least one day' : '');
       if (!sc.name || (sc.frequency === 'weekly' && !sc.weekdays.length)) { toast('Some values need attention (marked in red)', 'warn'); return; }
-      if (!o.input) { toast('Choose a vCenter list', 'warn'); return; }
+      if (!o.input) { toast('Choose a list', 'warn'); return; }
       if (!validate(o)) { toast('Some values need attention (marked in red)', 'warn'); return; }
       $('#save', el).disabled = true;
       try {
@@ -886,7 +886,7 @@ async function collectForm(el, sched) {
   }
   if (!sched) $('#go', el).onclick = async () => {
     const o = refresh();
-    if (!o.input) { toast('Choose a vCenter list', 'warn'); return; }
+    if (!o.input) { toast('Choose a list', 'warn'); return; }
     if (!validate(o)) { toast('Some values need attention (marked in red)', 'warn'); return; }
     $('#go', el).disabled = true;
     try { const r = await api('POST', '/api/runs', { kind: 'collect', options: o }); location.hash = `#/runs/${r.id}`; } catch (e) { toast(e.message, 'error'); $('#go', el).disabled = false; }
@@ -900,14 +900,14 @@ async function collectForm(el, sched) {
   };
 }
 
-// ---------------------------------------------------------------- vCenter lists
+// ---------------------------------------------------------------- Data Sources (lists of vCenters or Cloud Directors)
 async function pageInputs(el) {
   const list = await api('GET', '/api/inputs');
   const rows = list.map((i) => `<tr><td><div class="name-cell">${ic('list')}<span class="nm">${esc(i.name)}</span></div></td>
-    <td>${i.error ? `<span class="st bad">${ic('error-standard')}Not usable</span><div class="small">${esc(i.error)}</div>` : plural(i.vcenters, 'vCenter')}${i.warnings.length ? `<div class="small warn-text">${i.warnings.map(esc).join('<br>')}</div>` : ''}</td>
+    <td>${i.error ? `<span class="st bad">${ic('error-standard')}Not usable</span><div class="small">${esc(i.error)}</div>` : plural(i.vcenters, 'server')}${i.warnings.length ? `<div class="small warn-text">${i.warnings.map(esc).join('<br>')}</div>` : ''}</td>
     <td class="nowrap">${fmtTime(i.uploaded)}</td><td class="nowrap">${fmtSize(i.size)}</td>
     <td class="act">${i.error ? '' : `<button class="btn btn-sm btn-link" data-prev="${esc(i.name)}">${ic('eye')}View</button><button class="btn btn-sm btn-link" data-test="${esc(i.name)}">${ic('network-globe')}Test</button><a class="btn btn-sm btn-link" href="#/collect?input=${enc(i.name)}">${ic('play')}Collect</a>`}<button class="btn btn-sm btn-link" data-del="${esc(i.name)}">${ic('trash')}Delete</button></td></tr>`).join('');
-  el.innerHTML = `${head('vCenter lists', 'CSV files with the vCenters or Cloud Directors to collect: <span class="mono">fqdn, ip, username, password</span> and an optional <span class="mono">port</span>. A list holds one kind; choose vCenter or Cloud Director when you start a collection (Cloud Director: a <span class="mono">name@System</span> provider account). Passwords are stored on the server readable by the service only, and are never shown or downloadable.', dl('/api/template', 'CSV template', 'btn btn-outline'))}
+  el.innerHTML = `${head('Data Sources', 'CSV files with the vCenters or Cloud Directors to collect: <span class="mono">fqdn, ip, username, password</span> and an optional <span class="mono">port</span>. A list holds one kind; choose vCenter or Cloud Director when you start a collection (Cloud Director: a <span class="mono">name@System</span> provider account). Passwords are stored on the server readable by the service only, and are never shown or downloadable.', dl('/api/template', 'CSV template', 'btn btn-outline'))}
     <div class="card"><div class="card-header">${ic('upload')}Upload a list</div><div class="card-block">
       <form class="clr-form clr-form-horizontal v-form" id="up" novalidate>
         ${field('u-file', 'CSV file', '<input type="file" id="u-file" accept=".csv,text/csv">', 'Checked with the same rules as the command line; errors name the line.')}
@@ -917,7 +917,7 @@ async function pageInputs(el) {
         <div id="u-err" class="mt-12"></div>
       </form></div></div>
     <div class="section-title">${ic('list')}Lists</div>
-    ${list.length ? `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>Name</th><th>vCenters</th><th>Uploaded</th><th>Size</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyBox('list', 'No lists uploaded yet.')}`;
+    ${list.length ? `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>Name</th><th>Servers</th><th>Uploaded</th><th>Size</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyBox('list', 'No lists uploaded yet.')}`;
   $('#up', el).onsubmit = async (e) => {
     e.preventDefault();
     const f = $('#u-file', el).files[0];
@@ -925,7 +925,7 @@ async function pageInputs(el) {
     const fd = new FormData(); fd.append('file', f); fd.append('name', $('#u-name', el).value.trim()); fd.append('replace', $('#u-replace', el).checked ? '1' : '0');
     try {
       const r = await api('POST', '/api/inputs', fd);
-      toast(`${r.name}: ${plural(r.vcenters, 'vCenter')}`);
+      toast(`${r.name}: ${plural(r.vcenters, 'server')}`);
       route();
     } catch (ex) { $('#u-err', el).innerHTML = alertBox('error', esc(ex.message)); }
   };
@@ -1041,7 +1041,7 @@ async function pageTools(el) {
     const sheetList = (list) => list.map((s) => `<details class="sheet"><summary>${ic('angle')}<span>${esc(s.sheet)}</span><span class="muted small">${s.columns.length} columns</span></summary><div class="cols">${s.columns.map((c) => `<span class="label">${esc(c)}</span>`).join('')}</div></details>`).join('');
     t.innerHTML = `<h3 class="mt-0">vCenter workbook</h3><p class="muted">The workbook has ${l.sheets.length} sheets in this order. Custom attributes and tag categories become extra columns at fixed places.</p>
       ${sheetList(l.sheets)}
-      <h3>Cloud Director workbook</h3><p class="muted">A Cloud Director collection writes VEAT-Collector_vcd_export_&lt;date&gt;.xlsx with ${(l.vcd_sheets || []).length} sheets: provider configuration first, then the tenants. Every sheet ends with the Cloud Director it comes from.</p>
+      <h3>Cloud Director workbook</h3><p class="muted">A Cloud Director collection writes VEAT-Collector_vcd_export_&lt;Cloud Director&gt;_&lt;date&gt;.xlsx with ${(l.vcd_sheets || []).length} sheets: provider configuration first, then the tenants. Every sheet ends with the Cloud Director it comes from.</p>
       ${sheetList(l.vcd_sheets || [])}`;
     return;
   }

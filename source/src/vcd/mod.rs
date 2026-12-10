@@ -357,8 +357,9 @@ pub async fn collect(t: &Target, o: &Opts, dir: &Path, log: Arc<Log>, out: &mut 
     let built = sheets::build(&data, &ctx);
     let stamp = crate::util::now_fixed().format("%Y-%m-%d_%H.%M.%S").to_string();
     let prefix = crate::schema::vcd_export_prefix();
-    let xlsx = dir.join(format!("{prefix}{stamp}.xlsx"));
-    let csv_dir = if o.csv { Some(dir.join(format!("{prefix}{stamp}_csv"))) } else { None };
+    let base = crate::schema::export_name(&prefix, &t.dir_name(), &stamp);
+    let xlsx = dir.join(format!("{base}.xlsx"));
+    let csv_dir = if o.csv { Some(dir.join(format!("{base}_csv"))) } else { None };
     let defs = built.iter().map(|s| s.def()).collect();
     let mut book = Book::create_defs(&xlsx, csv_dir.as_deref(), dir, defs, o.xlsx)?;
     for (i, s) in built.iter().enumerate() {

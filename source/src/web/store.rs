@@ -1,4 +1,4 @@
-//! Uploaded vCenter lists, CA bundles, the anonymization key and the anonymization maps.
+//! Uploaded lists (data sources: vCenters or Cloud Directors), CA bundles, the anonymization key and the anonymization maps.
 
 use super::config::{random_bytes, set_mode, write_private, WebConfig};
 use super::tlscert;
@@ -56,7 +56,7 @@ pub fn named(dir: &Path, name: &str, ext: &str) -> Result<PathBuf> {
     Ok(p)
 }
 
-// ------------------------------------------------------------------ vCenter lists
+// ------------------------------------------------------------------ Lists (Data Sources page)
 
 #[derive(Serialize)]
 pub struct InputInfo {
@@ -99,7 +99,7 @@ pub fn save_input(cfg: &WebConfig, name: &str, bytes: &[u8], replace: bool) -> R
     let name = safe_name(name, "csv")?;
     let dest = cfg.inputs().join(&name);
     if dest.exists() && !replace {
-        bail!("a vCenter list named '{name}' already exists: delete it first or tick 'Replace'");
+        bail!("a list named '{name}' already exists: delete it first or tick 'Replace'");
     }
     let tmp = cfg.tmp().join(format!("upload-{}.csv", hex(&random_bytes::<8>())));
     write_private(&tmp, bytes, 0o600, &cfg.data)?;

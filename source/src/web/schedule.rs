@@ -335,7 +335,7 @@ impl Scheduler {
         self.list.lock().unwrap().iter().filter(|s| s.options.upload.iter().any(|d| d == dest)).map(|s| s.name.clone()).collect()
     }
 
-    /// Schedules that use a vCenter list or a CA bundle (names).
+    /// Schedules that use a list or a CA bundle (names).
     pub fn using_file(&self, input: Option<&str>, ca: Option<&str>) -> Vec<String> {
         self.list
             .lock()

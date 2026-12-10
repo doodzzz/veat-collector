@@ -1,4 +1,4 @@
-//! vCenter list (CSV): fqdn, ip, username, password [, port]
+//! List of vCenters or Cloud Directors (CSV): fqdn, ip, username, password [, port]
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::HashSet;
@@ -69,7 +69,7 @@ pub fn load(path: &Path) -> Result<(Vec<Target>, Vec<String>)> {
                 ));
             }
     }
-    let raw = std::fs::read(path).with_context(|| format!("cannot read the vCenter list {}", path.display()))?;
+    let raw = std::fs::read(path).with_context(|| format!("cannot read the list {}", path.display()))?;
     let text = String::from_utf8(raw).map_err(|_| anyhow!("{} is not UTF-8 text", path.display()))?;
     let text = text.trim_start_matches('\u{feff}');
     let delim = {

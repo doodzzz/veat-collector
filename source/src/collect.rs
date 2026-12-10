@@ -379,8 +379,9 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
         // 6. Workbook (and the CSV folder of the same run, named after the same timestamp).
         let stamp = util::now_fixed().format("%Y-%m-%d_%H.%M.%S").to_string();
         let prefix = schema::export_prefix();
-        let xlsx_path = dir.join(format!("{prefix}{stamp}.xlsx"));
-        let csv_dir = if o.csv { Some(dir.join(format!("{prefix}{stamp}_csv"))) } else { None };
+        let base = schema::export_name(&prefix, &t.dir_name(), &stamp);
+        let xlsx_path = dir.join(format!("{base}.xlsx"));
+        let csv_dir = if o.csv { Some(dir.join(format!("{base}_csv"))) } else { None };
         // rust_xlsxwriter panics when it cannot create its temporary files: turn that into an error
         let mut book = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Book::create(&xlsx_path, csv_dir.as_deref(), dir, &d, o.xlsx)))
             .map_err(|_| anyhow!("cannot create the workbook's temporary files in {} (disk full or too many open files?)", dir.display()))??;

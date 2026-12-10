@@ -567,12 +567,19 @@ pub fn headers(sheet: Sheet, d: &Dynamic) -> Vec<String> {
     }
 }
 
-/// Workbook file name prefix: `VEAT-Collector_export_all_<YYYY-MM-DD_HH.MM.SS>`.
+/// Workbook file name prefix: `VEAT-Collector_export_all_<source>_<YYYY-MM-DD_HH.MM.SS>`.
 pub fn export_prefix() -> String {
     format!("{PRODUCT}_export_all_")
 }
 
-/// Cloud Director workbook file name prefix: `VEAT-Collector_vcd_export_<YYYY-MM-DD_HH.MM.SS>`.
+/// Cloud Director workbook file name prefix: `VEAT-Collector_vcd_export_<source>_<YYYY-MM-DD_HH.MM.SS>`.
 pub fn vcd_export_prefix() -> String {
     format!("{PRODUCT}_vcd_export_")
+}
+
+/// Base name of a collection's workbook and CSV folder: prefix, the source (named like its
+/// folder: the vCenter or Cloud Director, plus `_<port>` when not 443) and the time stamp.
+/// Before 1.8.1 the source was not part of the name; both forms are recognised.
+pub fn export_name(prefix: &str, source: &str, stamp: &str) -> String {
+    format!("{prefix}{source}_{stamp}")
 }

@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.8.1 (2026-12-10)
+
+- **Export names carry their source.** The workbook and the CSV folder are now named
+  `VEAT-Collector_export_all_<vCenter>_<date>.xlsx` and
+  `VEAT-Collector_vcd_export_<Cloud Director>_<date>.xlsx` (the vCenter or Cloud Director
+  named like its folder: the list's `fqdn`, or `ip`, plus `_<port>` when not 443), so a
+  downloaded or uploaded file shows where it comes from. The CSV files inside keep their
+  names (`VEAT-Collector_tab<sheet>.csv`) so that VEAT recognises each sheet. Exports
+  written with the older names are still listed, downloaded, uploaded, kept or pruned by
+  retention and deleted as before, mixed with the new ones in date order.
+- **Web: "Data Sources".** The *vCenter lists* page is now *Data Sources* (under
+  Configuration), as a list holds vCenter Servers or Cloud Director sites; its count column
+  reads *Servers*. Related messages speak of a list rather than a vCenter list.
+
 ## 1.8.0 (2026-12-09)
 
 VMware Cloud Director as a second data source.

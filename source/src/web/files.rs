@@ -92,24 +92,29 @@ fn kind(name: &str, dir: bool) -> &'static str {
 /// older exports keep showing up as "latest").
 const LEGACY_PREFIX: &str = "RVTools_export_all_";
 
-/// Export stamp in a name: VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS(.xlsx|_csv), or the
-/// Cloud Director workbook VEAT-Collector_vcd_export_….
+/// Export stamp in a name: VEAT-Collector_export_all_<source>_YYYY-MM-DD_HH.MM.SS(.xlsx|_csv),
+/// the Cloud Director workbook VEAT-Collector_vcd_export_…, and the names written before
+/// 1.8.1, which had no source (VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS.xlsx).
 pub fn stamp_of(name: &str) -> Option<&str> {
     let rest = name
         .strip_prefix(crate::schema::export_prefix().as_str())
         .or_else(|| name.strip_prefix(crate::schema::vcd_export_prefix().as_str()))
         .or_else(|| name.strip_prefix(LEGACY_PREFIX))?;
-    if rest.len() < 19 {
+    let body = rest.strip_suffix(".xlsx").or_else(|| rest.strip_suffix("_csv"))?;
+    if body.len() < 19 || !body.is_char_boundary(body.len() - 19) {
         return None;
     }
-    let (st, tail) = rest.split_at(19);
+    let (source, st) = body.split_at(body.len() - 19);
+    if !source.is_empty() && (source.len() < 2 || !source.ends_with('_')) {
+        return None;
+    }
     let ok = st.as_bytes().iter().enumerate().all(|(i, b)| match i {
         4 | 7 => *b == b'-',
         10 => *b == b'_',
         13 | 16 => *b == b'.',
         _ => b.is_ascii_digit(),
     });
-    if ok && (tail == ".xlsx" || tail == "_csv") { Some(st) } else { None }
+    if ok { Some(st) } else { None }
 }
 
 pub fn is_vcenter_dir(p: &Path) -> bool {
@@ -398,6 +403,15 @@ mod tests {
         assert_eq!(stamp_of("VEAT-Collector_export_all_2026-12-05_13.51.03.xlsx.partial"), None);
         assert_eq!(stamp_of("VEAT-Collector_export_all_x.xlsx"), None);
         assert_eq!(stamp_of("VEAT-Collector_vcd_export_2026-12-09_18.00.00.xlsx"), Some("2026-12-09_18.00.00"));
+        // since 1.8.1 the source is part of the name
+        assert_eq!(stamp_of("VEAT-Collector_export_all_vc01.example.local_2026-12-10_09.00.00.xlsx"), Some("2026-12-10_09.00.00"));
+        assert_eq!(stamp_of("VEAT-Collector_export_all_vc01.example.local_8443_2026-12-10_09.00.00_csv"), Some("2026-12-10_09.00.00"));
+        assert_eq!(stamp_of("VEAT-Collector_vcd_export_vcd.example.local_2026-12-10_09.00.00.xlsx"), Some("2026-12-10_09.00.00"));
+        assert_eq!(stamp_of("VEAT-Collector_export_all_vc012026-12-10_09.00.00.xlsx"), None);
+        assert_eq!(stamp_of("VEAT-Collector_export_all_vc01_2026-12-10_09.00.00.xlsx.partial"), None);
+        assert_eq!(stamp_of("VEAT-Collector_export_all_vc01_2026-12-10_09.00.00_csv.partial"), None);
+        assert_eq!(stamp_of("VEAT-Collector_export_all__2026-12-10_09.00.00.xlsx"), None);
+        assert_eq!(crate::schema::export_name(&crate::schema::export_prefix(), "vc01", "2026-12-10_09.00.00"), "VEAT-Collector_export_all_vc01_2026-12-10_09.00.00");
         assert_eq!(stamp_of(&format!("{LEGACY_PREFIX}2026-12-05_13.51.03.xlsx")), Some("2026-12-05_13.51.03"));
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("exports");
@@ -430,5 +444,17 @@ mod tests {
         let mut za = zip::ZipArchive::new(std::io::Cursor::new(buf)).unwrap();
         assert_eq!(za.len(), 2);
         assert_eq!(za.by_index(0).unwrap().name(), "latest/vc1/VEAT-Collector_export_all_2026-02-01_00.00.00.xlsx");
+        // a folder with a name from before 1.8.1 and two with the source in the name: ordered by stamp
+        let vc2 = root.join("vc2.example.local");
+        std::fs::create_dir_all(vc2.join("VEAT-Collector_export_all_vc2.example.local_2026-03-01_00.00.00_csv")).unwrap();
+        std::fs::write(vc2.join("VEAT-Collector_export_all_vc2.example.local_2026-03-01_00.00.00.xlsx"), b"c").unwrap();
+        std::fs::write(vc2.join("VEAT-Collector_export_all_2026-01-01_00.00.00.xlsx"), b"d").unwrap();
+        std::fs::write(vc2.join("VEAT-Collector_export_all_vc2.example.local_2026-02-01_00.00.00.xlsx"), b"e").unwrap();
+        assert_eq!(stamps(&vc2), vec!["2026-01-01_00.00.00", "2026-02-01_00.00.00", "2026-03-01_00.00.00"].into_iter().map(String::from).collect::<Vec<_>>());
+        assert_eq!(beyond(&vc2, 2), vec!["2026-01-01_00.00.00".to_string()]);
+        assert_eq!(latest_workbook(&vc2).as_deref(), Some("VEAT-Collector_export_all_vc2.example.local_2026-03-01_00.00.00.xlsx"));
+        assert_eq!(stamp_files(&vc2, "2026-03-01_00.00.00").len(), 2);
+        assert_eq!(delete_collections(&vc2, &["2026-01-01_00.00.00".to_string()]).0.len(), 1);
+        assert!(!vc2.join("VEAT-Collector_export_all_2026-01-01_00.00.00.xlsx").exists());
     }
 }

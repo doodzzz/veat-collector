@@ -1,10 +1,15 @@
-# VEAT Collector 1.8.0
+# VEAT Collector 1.8.1
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
 one, an **inventory workbook in the layout VEAT imports**
-(`VEAT-Collector_export_all_<date>.xlsx`). Written in Rust; one self-contained binary for
+(`VEAT-Collector_export_all_<vCenter>_<date>.xlsx`). Written in Rust; one self-contained binary for
 Photon OS (no Python, no OpenSSL, no Windows). Since 1.8.0 it also collects **VMware
 Cloud Director**.
+
+Since 1.8.1: export names carry the vCenter or Cloud Director they come from
+(`VEAT-Collector_export_all_vc01.example.local_2026-12-10_09.14.03.xlsx`), so a file can be
+told apart outside its folder; exports with the older names are still listed, kept,
+uploaded and pruned. On the web page the lists are now under **Data Sources**.
 
 Since 1.8.0: **VMware Cloud Director** as a second source. A list (same CSV format) is
 collected either as vCenter Servers or as Cloud Director sites (`--source vcd`, or
@@ -15,7 +20,7 @@ global roles, rights bundles, certificates, plug-ins, settings) and every tenant
 (organizations and their settings, org VDCs, VDC groups, edge gateways with NAT,
 firewall, IPsec, routes and load balancing, distributed firewall, org VDC networks,
 vApps, VMs with NICs and disks, catalogs, templates, media, named disks, users, groups,
-roles) into `VEAT-Collector_vcd_export_<date>.xlsx` (48 sheets). See *VMware Cloud
+roles) into `VEAT-Collector_vcd_export_<Cloud Director>_<date>.xlsx` (48 sheets). See *VMware Cloud
 Director* below.
 
 Since 1.7.0: **host storage devices** — a new sheet, `vHostDisk` (every local disk and
@@ -61,12 +66,12 @@ veat-collector collect -i vcenters.csv -o /var/lib/veat-collector/exports
 ```
 exports/
 ├── vcenter01.example.local/
-│   ├── VEAT-Collector_export_all_2026-12-05_09.14.03.xlsx  ← import this into VEAT
-│   ├── VEAT-Collector_export_all_2026-12-05_09.14.03_csv/  ← only with --csv (same run)
-│   ├── veat-collector-debug.log                            ← per-vCenter debug log
-│   └── collection-summary.json                             ← counts, timings, warnings
+│   ├── VEAT-Collector_export_all_vcenter01.example.local_2026-12-05_09.14.03.xlsx  ← import this into VEAT
+│   ├── VEAT-Collector_export_all_vcenter01.example.local_2026-12-05_09.14.03_csv/  ← only with --csv (same run)
+│   ├── veat-collector-debug.log                                                    ← per-vCenter debug log
+│   └── collection-summary.json                                                     ← counts, timings, warnings
 ├── vcenter02.example.local/ …
-└── veat-collector-summary_2026-12-05_09.15.40.csv          ← one line per vCenter
+└── veat-collector-summary_2026-12-05_09.15.40.csv                                  ← one line per vCenter
 ```
 
 ## Contents of this release
@@ -124,7 +129,7 @@ Open `https://<server>:8443` and sign in as `admin`.
 | **New collection** | Every `collect` option: source (vCenter Server or VMware Cloud Director; options that only apply to vCenter are hidden for Cloud Director), list, vCenters at a time, certificate checks and CA bundles, timeout, proxy, output folder, workbook / CSV, time zone, tags, custom attributes, vFileInfo, write-privilege override, anonymization (stable key, private map), performance and vHealth thresholds. Shows the equivalent command line. *Test connections* runs `check`. |
 | **Runs** | Live progress per vCenter (phase, VMs read, upload), the log, stop button, result, links to the files and to the uploaded ZIPs. One collection runs at a time; a stop logs every vCenter session out and keeps no partial files. |
 | **Schedules** | Collections that run by themselves: daily, weekly or monthly at a time in a chosen time zone, with every collection option, the upload destinations and retention (keep the newest N collections). Next run times, last result, run now, enable or disable. |
-| **vCenter lists** | Upload the CSV of vCenter Servers or Cloud Director sites (the same format; the source is chosen when collecting) (checked with the command-line rules; errors name the line), view it with passwords masked, test, delete. Lists are stored readable by the service only and can never be downloaded. |
+| **Data Sources** | Upload the CSV lists of vCenter Servers or Cloud Director sites (the same format; the source is chosen when collecting) (checked with the command-line rules; errors name the line), view it with passwords masked, test, delete. Lists are stored readable by the service only and can never be downloaded. |
 | **Certificates** | VMCA root certificates the collector trusts; the web certificate (upload your own or create a new self-signed one, used at once). |
 | **Anonymization** | The key that keeps pseudonyms stable across runs (created here, or uploaded from your command-line `--anon-key-file`), and the private maps of anonymized runs (kept outside Exports, never in a ZIP). |
 | **Uploads** | Box and Google Drive destinations: add, test, edit, delete, with the one-time setup steps for each service. |
@@ -147,7 +152,7 @@ certificate path and the session times; restart with `systemctl restart veat-col
 | Folder under `/var/lib/veat-collector` | Content |
 | --- | --- |
 | `exports/` | Collected files (shared with command-line runs: write there with `-o /var/lib/veat-collector/exports` to see them in the browser). |
-| `inputs/` | Uploaded vCenter lists (mode 0600). |
+| `inputs/` | Uploaded lists, shown under *Data Sources* (mode 0600). |
 | `ca/` | Uploaded CA certificates. |
 | `keys/anon.key`, `maps/` | Anonymization key and maps (mode 0600). |
 | `destinations.json` | Upload destinations with their secrets (mode 0600). |
@@ -190,7 +195,7 @@ veat-collector destinations                          # list them
 veat-collector destinations --test "Box archive"     # sign in and check the folder
 veat-collector collect -i list.csv -o /var/lib/veat-collector/exports --upload "Box archive"
 veat-collector upload --to "Box archive" /var/lib/veat-collector/exports              # newest of every vCenter
-veat-collector upload --to "Drive" .../vc01_443/VEAT-Collector_export_all_2026-12-06_02.00.05.xlsx  # that collection
+veat-collector upload --to "Drive" .../vc01/VEAT-Collector_export_all_vc01_2026-12-06_02.00.05.xlsx  # that collection
 ```
 
 `--upload` and `--to` can be repeated; `--destinations FILE` points to another
@@ -211,7 +216,7 @@ run times as you edit.
   waits for it, up to an hour, then is recorded as skipped.
 * Runs missed while the web service is stopped are not made up later.
 * *Run now* starts a schedule at once; a disabled schedule is kept but never runs.
-* A vCenter list, CA bundle or destination that a schedule uses cannot be deleted until
+* A list, CA bundle or destination that a schedule uses cannot be deleted until
   the schedule is changed.
 * *Retention* (below) keeps the exports of a recurring schedule from growing without end.
 
@@ -319,7 +324,7 @@ veat-collector collect -i /etc/veat-collector/vcenters.csv -o /var/lib/veat-coll
 | `-p, --parallel N` | 50 | vCenters collected at the same time (1–50). More rows than that are queued. |
 | `--ca-bundle FILE` | – | Trust the vCenter VMCA root (download `https://<vcenter>/certs/download.zip`, use the `.0` / PEM file). Repeatable. |
 | `--bypass-ssl-check` | off | Skip certificate checks. Certificates are verified by default. |
-| `--csv` | off | Also write one CSV file per sheet (`VEAT-Collector_tab<sheet>.csv`) in `VEAT-Collector_export_all_<date>_csv/`, named after the workbook of the same run. |
+| `--csv` | off | Also write one CSV file per sheet (`VEAT-Collector_tab<sheet>.csv`) in `VEAT-Collector_export_all_<vCenter>_<date>_csv/`, named after the workbook of the same run. |
 | `--no-xlsx` | off | Only the CSV files (with `--csv`). |
 | `--anonymize` | off | See *Anonymization*. |
 | `--exclude-tags`, `--exclude-custom-annotations` | off | Leave out vSphere tags or custom attributes. |
@@ -494,7 +499,7 @@ collector only sends `GET` requests, apart from opening and closing its session.
 exist and a warning says so. The check line, `vcdSite` and `vcdMetaData` show the Cloud
 Director version and the API version used.
 
-**What is collected** — `VEAT-Collector_vcd_export_<date>.xlsx`, 48 sheets, each with a
+**What is collected** — `VEAT-Collector_vcd_export_<Cloud Director>_<date>.xlsx`, 48 sheets, each with a
 `VCD Server` column at the end:
 
 | Level | Sheets |
@@ -619,9 +624,9 @@ Rust 1.97 and zig as linker (`--glibc217`) so that it runs on glibc 2.17 and new
 
 | File | Content |
 | --- | --- |
-| `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (41 sheets: 27 inventory sheets, 2 GPU sheets, the host storage devices and 11 Supervisor/VPC sheets). |
-| `VEAT-Collector_export_all_YYYY-MM-DD_HH.MM.SS_csv/VEAT-Collector_tab<sheet>.csv` | With `--csv`: one CSV per sheet (1.0.0 wrote them to `csv/`). |
-| `VEAT-Collector_vcd_export_YYYY-MM-DD_HH.MM.SS.xlsx` | A Cloud Director collection (`--source vcd`, 48 sheets; with `--csv`, `VEAT-Collector_tab<sheet>.csv` in `…_csv/`). |
+| `VEAT-Collector_export_all_<vCenter>_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (41 sheets: 27 inventory sheets, 2 GPU sheets, the host storage devices and 11 Supervisor/VPC sheets). `<vCenter>` is named like the folder: the `fqdn` (or `ip`) of the list, plus `_<port>` when not 443. Before 1.8.1 the name had no `<vCenter>`. |
+| `VEAT-Collector_export_all_<vCenter>_YYYY-MM-DD_HH.MM.SS_csv/VEAT-Collector_tab<sheet>.csv` | With `--csv`: one CSV per sheet (1.0.0 wrote them to `csv/`). The CSV files keep their names so that VEAT recognises each sheet. |
+| `VEAT-Collector_vcd_export_<Cloud Director>_YYYY-MM-DD_HH.MM.SS.xlsx` | A Cloud Director collection (`--source vcd`, 48 sheets; with `--csv`, `VEAT-Collector_tab<sheet>.csv` in `…_csv/`). |
 | `veat-collector-debug.log` | Debug log (appended on every run, uploads and retention included). |
 | `collection-summary.json` | Status, counts, timings, warnings, account and whether it has the Read-only role. |
 
