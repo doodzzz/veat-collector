@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.9.0 (2026-12-10)
+
+Web page:
+
+- **Logs.** A new page (Collections › Logs) lists the collector summaries
+  (`veat-collector-summary_<date>.csv`, one per collection run) of every output folder:
+  date, output folder, the vCenters or Cloud Directors of the run, how many were
+  collected, size. Each can be viewed, downloaded or deleted; **Delete all summaries**
+  removes them all. Exports and debug logs are never touched. The summaries no longer
+  appear in the Exports folders. API: `GET /api/logs`, `POST /api/logs/delete`
+  (`{"path": …}` or `{"all": true}`).
+- **Exports.** The Exports top level and output folders no longer offer *Download latest
+  export of N vCenters (ZIP)* or *Upload latest of N vCenters*, nor the latest run summary
+  link. Each vCenter or Cloud Director folder keeps *Download latest export (ZIP)* and
+  *Upload*.
+- **Lists know their source.** Data Sources asks what a list holds when it is uploaded
+  (vCenter Servers or VMware Cloud Director sites), shows it in a Source column, and can
+  change it (*Change source*). New collection and Schedules offer only the lists of the
+  source picked (Collect from a list selects its source), and collections, tests and
+  schedules with a list of the other kind are refused with a clear message. Test
+  connections tests a list as what it holds. A Cloud Director CSV template sits next to the
+  vCenter one. Lists uploaded before 1.9.0 are recorded once: the source of the schedules
+  that use them, else of their last collection or test, else Cloud Director when every
+  user name ends in `@System`, otherwise vCenter. Changing a list's source, or replacing it
+  with the other kind, is refused while a schedule uses it as it is.
+
+The command line and the workbooks are unchanged.
+
 ## 1.8.1 (2026-12-10)
 
 - **Export names carry their source.** The workbook and the CSV folder are now named

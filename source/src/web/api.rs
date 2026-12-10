@@ -57,7 +57,10 @@ pub fn routes(app: S) -> Router {
         .route("/api/files/delete", post(delete_exports))
         .route("/api/inputs", get(inputs).post(upload_input))
         .route("/api/inputs/{name}", get(preview_input).delete(delete_input))
+        .route("/api/inputs/{name}/source", post(set_input_source))
         .route("/api/template", get(template))
+        .route("/api/logs", get(logs))
+        .route("/api/logs/delete", post(delete_logs))
         .route("/api/ca", get(ca_list).post(upload_ca))
         .route("/api/ca/{name}", delete(delete_ca))
         .route("/api/anon", get(anon))
@@ -360,7 +363,6 @@ async fn list_files(State(app): State<S>, Query(q): Query<PathQ>) -> R<Json<Valu
         "vcenters_below": vcenters,
         "is_vcenter": files::is_vcenter_dir(&dir),
         "latest_workbook": files::latest_workbook(&dir),
-        "summary": files::latest_run_summary(&dir).map(|p| files::rel_of(&root, &p)),
     })))
 }
 
@@ -523,15 +525,75 @@ fn truthy(v: Option<&String>) -> bool {
     matches!(v.map(|s| s.as_str()), Some("1" | "true" | "on" | "yes"))
 }
 
+/// Records what each list without a recorded source holds (lists uploaded before 1.9.0):
+/// the source of the schedules that use it, else of its last collection or test, else a
+/// guess from the user names (all `…@System` = Cloud Director).
+pub(crate) fn record_list_sources(app: &App) {
+    for name in store::unrecorded_lists(&app.cfg) {
+        let from_schedules = app.schedules.sources_for_input(&name);
+        let source = if from_schedules.iter().any(|(_, s)| s == "vcd") {
+            "vcd".to_string()
+        } else if !from_schedules.is_empty() {
+            "vcenter".to_string()
+        } else if let Some(s) = app
+            .runs
+            .list()
+            .into_iter()
+            .filter(|r| r.input == name && (r.kind == "collect" || r.kind == "check"))
+            .find_map(|r| r.options.get("source").and_then(|v| v.as_str()).and_then(|s| store::source_name(s).ok()))
+        {
+            s.to_string()
+        } else {
+            store::guess_source(&app.cfg, &name).to_string()
+        };
+        let _ = store::set_list_source(&app.cfg, &name, &source);
+    }
+}
+
 async fn inputs(State(app): State<S>) -> Json<Value> {
+    record_list_sources(&app);
     Json(json!(store::inputs(&app.cfg)))
+}
+
+/// Schedules that use the list `name` with another source than `source` (they would stop working).
+fn schedules_with_other_source(app: &App, name: &str, source: &str) -> Vec<String> {
+    app.schedules.sources_for_input(name).into_iter().filter(|(_, s)| s != source).map(|(n, _)| n).collect()
 }
 
 async fn upload_input(State(app): State<S>, m: Multipart) -> R<Json<Value>> {
     let (files, fields) = read_multipart(m, 2 * 1024 * 1024).await?;
     let f = files.get("file").ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "choose a CSV file".into()))?;
     let name = fields.get("name").filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| f.filename.clone());
-    Ok(Json(json!(store::save_input(&app.cfg, &name, &f.bytes, truthy(fields.get("replace")))?)))
+    let source = store::source_name(fields.get("source").map(String::as_str).unwrap_or("")).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let replace = truthy(fields.get("replace"));
+    if replace {
+        let other = schedules_with_other_source(&app, &name, source);
+        if !other.is_empty() {
+            return err(StatusCode::CONFLICT, format!("schedule(s) {} use '{name}' for {}: change or delete them first", other.join(", "), store::source_label(if source == "vcd" { "vcenter" } else { "vcd" })));
+        }
+    }
+    Ok(Json(json!(store::save_input(&app.cfg, &name, &f.bytes, replace, source)?)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceReq {
+    source: String,
+}
+
+/// Changes what a list holds (vCenter Servers or Cloud Director sites).
+async fn set_input_source(State(app): State<S>, UrlPath(name): UrlPath<String>, Json(q): Json<SourceReq>) -> R<Json<Value>> {
+    store::named(&app.cfg.inputs(), &name, "csv").map_err(|e| ApiError(StatusCode::NOT_FOUND, format!("{e:#}")))?;
+    let source = store::source_name(&q.source).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+    if let Some(r) = app.runs.list().into_iter().find(|r| r.active() && r.input == name) {
+        return err(StatusCode::CONFLICT, format!("run {} is using this list right now", r.id));
+    }
+    let other = schedules_with_other_source(&app, &name, source);
+    if !other.is_empty() {
+        return err(StatusCode::CONFLICT, format!("schedule(s) {} use this list as it is: change or delete them first", other.join(", ")));
+    }
+    store::set_list_source(&app.cfg, &name, source)?;
+    Ok(Json(json!({"name": name, "source": source})))
 }
 
 async fn preview_input(State(app): State<S>, UrlPath(name): UrlPath<String>) -> R<Json<Value>> {
@@ -549,15 +611,65 @@ async fn delete_input(State(app): State<S>, UrlPath(name): UrlPath<String>) -> R
         return err(StatusCode::CONFLICT, format!("schedule(s) {} use this list: change or delete them first", used.join(", ")));
     }
     std::fs::remove_file(p)?;
+    store::forget_list_source(&app.cfg, &name);
     Ok(Json(json!({"ok": true})))
 }
 
-async fn template() -> Response {
+#[derive(Deserialize)]
+struct TemplateQ {
+    #[serde(default)]
+    source: String,
+}
+
+async fn template(Query(q): Query<TemplateQ>) -> Response {
+    let (name, body) = if q.source == "vcd" { ("vcd-template.csv", crate::input::VCD_TEMPLATE) } else { ("vcenters-template.csv", crate::input::TEMPLATE) };
     Response::builder()
         .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
-        .header(header::CONTENT_DISPOSITION, attachment("vcenters-template.csv"))
-        .body(Body::from(crate::input::TEMPLATE))
+        .header(header::CONTENT_DISPOSITION, attachment(name))
+        .body(Body::from(body))
         .unwrap()
+}
+
+// ------------------------------------------------------------------ logs (run summaries)
+
+async fn logs(State(app): State<S>) -> R<Json<Value>> {
+    let root = app.cfg.exports();
+    let list = tokio::task::spawn_blocking(move || files::run_summaries(&root)).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let size: u64 = list.iter().map(|s| s.size).sum();
+    Ok(Json(json!({"summaries": list, "size": size})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteLogsReq {
+    /// One summary (path relative to Exports) ...
+    #[serde(default)]
+    path: String,
+    /// ... or every summary.
+    #[serde(default)]
+    all: bool,
+}
+
+/// Deletes one run summary CSV, or all of them. Exports and debug logs are not touched.
+async fn delete_logs(State(app): State<S>, Json(q): Json<DeleteLogsReq>) -> R<Json<Value>> {
+    let root = app.cfg.exports();
+    let targets: Vec<PathBuf> = if q.all {
+        let r = root.clone();
+        tokio::task::spawn_blocking(move || files::run_summaries(&r)).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?.into_iter().map(|s| root.join(s.path)).collect()
+    } else {
+        let p = resolve(&app, &q.path)?;
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if !p.is_file() || !files::is_run_summary(&name) {
+            return err(StatusCode::BAD_REQUEST, "not a collector summary");
+        }
+        vec![p]
+    };
+    let mut deleted = Vec::new();
+    for p in targets {
+        std::fs::remove_file(&p).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, denied(&p, e)))?;
+        deleted.push(files::rel_of(&root, &p));
+    }
+    Ok(Json(json!({"deleted": deleted})))
 }
 
 async fn ca_list(State(app): State<S>) -> Json<Value> {

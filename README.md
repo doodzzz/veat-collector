@@ -1,10 +1,18 @@
-# VEAT Collector 1.8.1
+# VEAT Collector 1.9.0
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
 one, an **inventory workbook in the layout VEAT imports**
 (`VEAT-Collector_export_all_<vCenter>_<date>.xlsx`). Written in Rust; one self-contained binary for
 Photon OS (no Python, no OpenSSL, no Windows). Since 1.8.0 it also collects **VMware
 Cloud Director**.
+
+Since 1.9.0 (web page): a **Logs** page holds the collector summaries (one CSV per
+collection run), each deletable, or all at once; they no longer appear among the exports.
+Each list under **Data Sources** records whether it holds vCenter Servers or Cloud Director
+sites (chosen when uploading, changeable later), and *New collection* and *Schedules* offer
+only the lists of the source picked. The Exports page no longer offers the latest export of
+every vCenter in a folder as one ZIP, or uploading them all at once (each vCenter folder
+still has its own *Download latest* and *Upload*).
 
 Since 1.8.1: export names carry the vCenter or Cloud Director they come from
 (`VEAT-Collector_export_all_vc01.example.local_2026-12-10_09.14.03.xlsx`), so a file can be
@@ -125,11 +133,12 @@ Open `https://<server>:8443` and sign in as `admin`.
 
 | Page | What it does |
 | --- | --- |
-| **Exports** | Every vCenter or Cloud Director folder with its last status, VM and host counts (Cloud Director folders are labelled and show organizations and org VDCs). Download any file, a folder as ZIP, or **the latest export of every vCenter in one ZIP** (newest workbook and its CSV folder, the debug log and the collection summary of each vCenter, plus the run summary). Logs and JSON can be viewed in the page. **Upload** sends the newest collection of a vCenter, or of every vCenter in a folder, to Box or Google Drive. **Delete** removes one collection, every collection but the newest, or a whole vCenter folder (see *Deleting exports*). |
-| **New collection** | Every `collect` option: source (vCenter Server or VMware Cloud Director; options that only apply to vCenter are hidden for Cloud Director), list, vCenters at a time, certificate checks and CA bundles, timeout, proxy, output folder, workbook / CSV, time zone, tags, custom attributes, vFileInfo, write-privilege override, anonymization (stable key, private map), performance and vHealth thresholds. Shows the equivalent command line. *Test connections* runs `check`. |
+| **Exports** | Every vCenter or Cloud Director folder with its last status, VM and host counts (Cloud Director folders are labelled and show organizations and org VDCs). Download any file or a folder as ZIP; in a vCenter or Cloud Director folder, **Download latest** (newest workbook and its CSV folder, the debug log and the collection summary) and **Upload** (its newest collection, to Box or Google Drive). Logs and JSON can be viewed in the page. **Delete** removes one collection, every collection but the newest, or a whole vCenter folder (see *Deleting exports*). |
+| **New collection** | Every `collect` option: source (vCenter Server or VMware Cloud Director; options that only apply to vCenter are hidden for Cloud Director), list (only the lists of that source), vCenters at a time, certificate checks and CA bundles, timeout, proxy, output folder, workbook / CSV, time zone, tags, custom attributes, vFileInfo, write-privilege override, anonymization (stable key, private map), performance and vHealth thresholds. Shows the equivalent command line. *Test connections* runs `check`. |
+| **Logs** | The collector summaries (`veat-collector-summary_<date>.csv`, one per collection run, in its output folder): date, output folder, the vCenters or Cloud Directors of the run and how many were collected. View, download, delete one, or **Delete all summaries**. Exports and debug logs are not touched. |
 | **Runs** | Live progress per vCenter (phase, VMs read, upload), the log, stop button, result, links to the files and to the uploaded ZIPs. One collection runs at a time; a stop logs every vCenter session out and keeps no partial files. |
 | **Schedules** | Collections that run by themselves: daily, weekly or monthly at a time in a chosen time zone, with every collection option, the upload destinations and retention (keep the newest N collections). Next run times, last result, run now, enable or disable. |
-| **Data Sources** | Upload the CSV lists of vCenter Servers or Cloud Director sites (the same format; the source is chosen when collecting) (checked with the command-line rules; errors name the line), view it with passwords masked, test, delete. Lists are stored readable by the service only and can never be downloaded. |
+| **Data Sources** | Upload the CSV lists of vCenter Servers or Cloud Director sites (the same format), choosing what the list holds; it is checked with the command-line rules (errors name the line). View it with passwords masked, test (as vCenter or Cloud Director, by the list's source), change its source, delete. *New collection* and *Schedules* offer only the lists of the source picked, and refuse a list of the other kind. Templates for both. Lists are stored readable by the service only and can never be downloaded. |
 | **Certificates** | VMCA root certificates the collector trusts; the web certificate (upload your own or create a new self-signed one, used at once). |
 | **Anonymization** | The key that keeps pseudonyms stable across runs (created here, or uploaded from your command-line `--anon-key-file`), and the private maps of anonymized runs (kept outside Exports, never in a ZIP). |
 | **Uploads** | Box and Google Drive destinations: add, test, edit, delete, with the one-time setup steps for each service. |
@@ -467,9 +476,13 @@ veat-collector check   --source vcd -i /etc/veat-collector/vcd.csv
 veat-collector collect --source vcd -i /etc/veat-collector/vcd.csv -o /var/lib/veat-collector/exports
 ```
 
-On the web page, *New collection*, *Test connections* and *Schedules* have a **Source**
-field (vCenter Server or VMware Cloud Director). One list holds one kind; checking a
-vCenter as Cloud Director, or the other way round, fails with a message that says so.
+On the web page, a list is uploaded under *Data Sources* as a list of vCenter Servers or of
+Cloud Director sites (since 1.9.0; lists from earlier versions are recorded from the
+schedules and runs that used them, otherwise `…@System` user names mean Cloud Director, and
+the source can be changed). *New collection* and *Schedules* have a **Source** field and
+offer only the lists of that source; *Test connections* tests a list as what it holds. On
+the command line, checking a vCenter as Cloud Director, or the other way round, fails with a
+message that says so.
 
 ```csv
 fqdn,ip,username,password

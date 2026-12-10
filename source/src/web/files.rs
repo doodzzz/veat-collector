@@ -158,7 +158,8 @@ pub fn list(root: &Path, dir: &Path) -> Result<Vec<Entry>> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))?.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') || name.ends_with(".partial") {
+        // run summaries are shown on the Logs page, not among the exports
+        if name.starts_with('.') || name.ends_with(".partial") || (is_run_summary(&name) && e.path().is_file()) {
             continue;
         }
         let Ok(m) = std::fs::metadata(e.path()) else { continue };
@@ -179,6 +180,85 @@ pub fn list(root: &Path, dir: &Path) -> Result<Vec<Entry>> {
     // folders first, then newest exports first
     out.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| if a.dir { a.name.to_lowercase().cmp(&b.name.to_lowercase()) } else { b.name.cmp(&a.name) }));
     Ok(out)
+}
+
+/// File name prefix of the run summary CSV that every `collect` writes into its output folder.
+pub const RUN_SUMMARY_PREFIX: &str = "veat-collector-summary_";
+
+pub fn is_run_summary(name: &str) -> bool {
+    name.starts_with(RUN_SUMMARY_PREFIX) && name.ends_with(".csv")
+}
+
+/// One run summary CSV, for the Logs page.
+#[derive(Serialize, Debug)]
+pub struct RunSummary {
+    /// Path relative to the exports root.
+    pub path: String,
+    pub name: String,
+    /// Output folder of the run, relative to the exports root ("" = Exports itself).
+    pub folder: String,
+    pub stamp: Option<String>,
+    pub size: u64,
+    pub modified: i64,
+    /// vCenters / Cloud Directors of the run, as named in the CSV.
+    pub sources: Vec<String>,
+    pub ok: usize,
+    pub failed: usize,
+}
+
+fn read_run_summary(root: &Path, p: &Path) -> RunSummary {
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let m = std::fs::metadata(p).ok();
+    let mut s = RunSummary {
+        path: rel_of(root, p),
+        folder: p.parent().map(|d| rel_of(root, d)).unwrap_or_default(),
+        stamp: name.strip_prefix(RUN_SUMMARY_PREFIX).and_then(|r| r.strip_suffix(".csv")).map(String::from),
+        size: m.as_ref().map(|m| m.len()).unwrap_or(0),
+        modified: m.as_ref().map(mtime).unwrap_or(0),
+        sources: Vec::new(),
+        ok: 0,
+        failed: 0,
+        name,
+    };
+    if let Ok(mut r) = csv::ReaderBuilder::new().flexible(true).from_path(p) {
+        let h = r.headers().cloned().unwrap_or_default();
+        let col = |n: &str| h.iter().position(|x| x == n);
+        let (vc, st) = (col("vcenter"), col("status"));
+        for rec in r.records().flatten() {
+            if let Some(v) = vc.and_then(|i| rec.get(i)) {
+                s.sources.push(v.to_string());
+            }
+            match st.and_then(|i| rec.get(i)) {
+                Some(x) if x.starts_with("ok") => s.ok += 1,
+                Some(_) => s.failed += 1,
+                None => {}
+            }
+        }
+    }
+    s
+}
+
+/// Every run summary CSV under the exports root (output folders up to 4 levels deep), newest first.
+pub fn run_summaries(root: &Path) -> Vec<RunSummary> {
+    fn walk(root: &Path, p: &Path, depth: usize, out: &mut Vec<RunSummary>) {
+        let Ok(rd) = std::fs::read_dir(p) else { return };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = e.path();
+            if path.is_file() && is_run_summary(&name) {
+                out.push(read_run_summary(root, &path));
+            } else if depth > 0 && path.is_dir() && !name.ends_with("_csv") && !std::fs::symlink_metadata(&path).map(|m| m.file_type().is_symlink()).unwrap_or(true) {
+                walk(root, &path, depth - 1, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, 4, &mut out);
+    out.sort_by(|a, b| b.stamp.cmp(&a.stamp).then_with(|| b.modified.cmp(&a.modified)).then_with(|| a.path.cmp(&b.path)));
+    out
 }
 
 /// Every vCenter folder under `base` (depth-limited), relative paths kept.
@@ -343,7 +423,7 @@ pub fn latest_run_summary(dir: &Path) -> Option<PathBuf> {
         .ok()?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with("veat-collector-summary_") && n.ends_with(".csv")).unwrap_or(false))
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).map(is_run_summary).unwrap_or(false))
         .collect();
     v.sort();
     v.pop()
@@ -456,5 +536,15 @@ mod tests {
         assert_eq!(stamp_files(&vc2, "2026-03-01_00.00.00").len(), 2);
         assert_eq!(delete_collections(&vc2, &["2026-01-01_00.00.00".to_string()]).0.len(), 1);
         assert!(!vc2.join("VEAT-Collector_export_all_2026-01-01_00.00.00.xlsx").exists());
+        // run summaries: hidden from the listing, found for the Logs page (also in output folders)
+        std::fs::write(root.join("veat-collector-summary_2026-03-01_00.00.10.csv"), "vcenter,ip,status\nvc1,,ok\nvc2.example.local,,failed\n").unwrap();
+        std::fs::create_dir_all(root.join("q4/vc3/VEAT-Collector_export_all_2026-03-02_00.00.00_csv")).unwrap();
+        std::fs::write(root.join("q4/veat-collector-summary_2026-03-02_00.00.10.csv"), "vcenter,ip,status\nvc3,,ok-with-warnings\n").unwrap();
+        std::fs::write(root.join("q4/vc3/VEAT-Collector_export_all_2026-03-02_00.00.00_csv/veat-collector-summary_x.csv"), "x").unwrap();
+        assert!(list(&root, &root).unwrap().iter().all(|e| !is_run_summary(&e.name)));
+        let rs = run_summaries(&root);
+        assert_eq!(rs.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), vec!["q4/veat-collector-summary_2026-03-02_00.00.10.csv", "veat-collector-summary_2026-03-01_00.00.10.csv"]);
+        assert_eq!((rs[0].folder.as_str(), rs[0].ok, rs[0].failed, rs[0].sources.clone()), ("q4", 1, 0, vec!["vc3".to_string()]));
+        assert_eq!((rs[1].folder.as_str(), rs[1].ok, rs[1].failed, rs[1].sources.len()), ("", 1, 1, 2));
     }
 }

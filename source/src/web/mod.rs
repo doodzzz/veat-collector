@@ -231,6 +231,7 @@ pub async fn serve(a: ServeArgs) -> Result<i32> {
     let schedules = schedule::Scheduler::load(&cfg, runs.clone());
     schedules.spawn();
     let app = Arc::new(App { cfg: cfg.clone(), auth: auth::Auth::default(), runs, tls: tls.clone(), exe, started: chrono::Utc::now(), schedules, dest_lock: tokio::sync::Mutex::new(()) });
+    api::record_list_sources(&app);
 
     let sweeper = app.clone();
     tokio::spawn(async move {

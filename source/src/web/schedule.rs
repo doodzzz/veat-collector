@@ -336,6 +336,17 @@ impl Scheduler {
     }
 
     /// Schedules that use a list or a CA bundle (names).
+    /// (schedule name, source) of every schedule that collects from the list `input`.
+    pub fn sources_for_input(&self, input: &str) -> Vec<(String, String)> {
+        self.list
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.options.input == input)
+            .map(|s| (s.name.clone(), super::store::source_name(&s.options.source).unwrap_or("vcenter").to_string()))
+            .collect()
+    }
+
     pub fn using_file(&self, input: Option<&str>, ca: Option<&str>) -> Vec<String> {
         self.list
             .lock()

@@ -61,6 +61,8 @@ pub fn named(dir: &Path, name: &str, ext: &str) -> Result<PathBuf> {
 #[derive(Serialize)]
 pub struct InputInfo {
     pub name: String,
+    /// What the list holds: `vcenter` (vCenter Servers) or `vcd` (Cloud Director sites).
+    pub source: String,
     pub vcenters: usize,
     pub size: u64,
     pub uploaded: i64,
@@ -77,7 +79,92 @@ pub struct InputRow {
     pub password: &'static str,
 }
 
+/// Normalised source name of a list: `vcenter` or `vcd`.
+pub fn source_name(s: &str) -> Result<&'static str> {
+    match s.trim() {
+        "" | "vcenter" => Ok("vcenter"),
+        "vcd" => Ok("vcd"),
+        x => bail!("unknown source '{x}' (vcenter or vcd)"),
+    }
+}
+
+pub fn source_label(s: &str) -> &'static str {
+    if s == "vcd" { "Cloud Director sites" } else { "vCenter Servers" }
+}
+
+static SOURCES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn sources_file(cfg: &WebConfig) -> PathBuf {
+    cfg.inputs().join(".sources.json")
+}
+
+/// What each list holds, by list name (`inputs/.sources.json`, 0600). Since 1.9.0 the source
+/// is chosen when a list is uploaded; older lists are recorded once by `record_source`.
+pub fn list_sources(cfg: &WebConfig) -> std::collections::BTreeMap<String, String> {
+    std::fs::read(sources_file(cfg)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn list_source(cfg: &WebConfig, name: &str) -> Option<String> {
+    list_sources(cfg).remove(name)
+}
+
+fn edit_sources(cfg: &WebConfig, f: impl FnOnce(&mut std::collections::BTreeMap<String, String>)) -> Result<()> {
+    let _g = SOURCES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut m = list_sources(cfg);
+    f(&mut m);
+    write_private(&sources_file(cfg), &serde_json::to_vec_pretty(&m)?, 0o600, &cfg.data)
+}
+
+pub fn set_list_source(cfg: &WebConfig, name: &str, source: &str) -> Result<()> {
+    let s = source_name(source)?;
+    edit_sources(cfg, |m| {
+        m.insert(name.to_string(), s.to_string());
+    })
+}
+
+pub fn forget_list_source(cfg: &WebConfig, name: &str) {
+    let _ = edit_sources(cfg, |m| {
+        m.remove(name);
+    });
+}
+
+/// A collection or check must use the source its list was uploaded for.
+pub fn require_source(cfg: &WebConfig, name: &str, source: &str) -> Result<()> {
+    let want = source_name(source)?;
+    if let Some(have) = list_source(cfg, name)
+        && have != want
+    {
+        bail!(
+            "the list '{name}' holds {}: choose {} as the source, or change the list on the Data Sources page",
+            source_label(&have),
+            if have == "vcd" { "VMware Cloud Director" } else { "vCenter Server" }
+        );
+    }
+    Ok(())
+}
+
+/// Lists without a recorded source (uploaded before 1.9.0, or copied in by hand), by name.
+pub fn unrecorded_lists(cfg: &WebConfig) -> Vec<String> {
+    let known = list_sources(cfg);
+    files_with_ext(&cfg.inputs(), "csv")
+        .into_iter()
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .filter(|n| !known.contains_key(n))
+        .collect()
+}
+
+/// Best guess for a list without a recorded source: every user name of the System organization
+/// means Cloud Director.
+pub fn guess_source(cfg: &WebConfig, name: &str) -> &'static str {
+    let Ok(p) = named(&cfg.inputs(), name, "csv") else { return "vcenter" };
+    match input::load(&p) {
+        Ok((t, _)) if !t.is_empty() && t.iter().all(|t| t.username.to_ascii_lowercase().ends_with("@system")) => "vcd",
+        _ => "vcenter",
+    }
+}
+
 pub fn inputs(cfg: &WebConfig) -> Vec<InputInfo> {
+    let sources = list_sources(cfg);
     files_with_ext(&cfg.inputs(), "csv")
         .into_iter()
         .map(|p| {
@@ -86,13 +173,17 @@ pub fn inputs(cfg: &WebConfig) -> Vec<InputInfo> {
                 Ok((t, w)) => (t.len(), w.into_iter().filter(|x| !x.contains("readable by other users")).collect(), None),
                 Err(e) => (0, vec![], Some(format!("{e:#}"))),
             };
-            InputInfo { name: p.file_name().unwrap().to_string_lossy().to_string(), vcenters, size, uploaded: modified(&p), warnings, error }
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            let source = sources.get(&name).cloned().unwrap_or_else(|| "vcenter".into());
+            InputInfo { name, source, vcenters, size, uploaded: modified(&p), warnings, error }
         })
         .collect()
 }
 
-/// Validates an uploaded CSV with the same parser `collect` uses, then stores it (mode 0600).
-pub fn save_input(cfg: &WebConfig, name: &str, bytes: &[u8], replace: bool) -> Result<InputInfo> {
+/// Validates an uploaded CSV with the same parser `collect` uses, then stores it (mode 0600)
+/// together with what it holds.
+pub fn save_input(cfg: &WebConfig, name: &str, bytes: &[u8], replace: bool, source: &str) -> Result<InputInfo> {
+    let source = source_name(source)?;
     if bytes.len() > 1024 * 1024 {
         bail!("the file is larger than 1 MB");
     }
@@ -107,13 +198,14 @@ pub fn save_input(cfg: &WebConfig, name: &str, bytes: &[u8], replace: bool) -> R
     let res = match parsed {
         Ok((t, w)) => {
             if t.is_empty() {
-                Err(anyhow::anyhow!("the file contains no vCenter lines"))
+                Err(anyhow::anyhow!("the file contains no server lines"))
             } else if t.len() > 500 {
-                Err(anyhow::anyhow!("the file lists {} vCenters (500 at most)", t.len()))
+                Err(anyhow::anyhow!("the file lists {} servers (500 at most)", t.len()))
             } else {
                 std::fs::rename(&tmp, &dest).with_context(|| format!("cannot store {}", dest.display()))?;
                 set_mode(&dest, 0o600);
-                Ok(InputInfo { name, vcenters: t.len(), size: bytes.len() as u64, uploaded: modified(&dest), warnings: w.into_iter().filter(|x| !x.contains("readable by other users")).collect(), error: None })
+                set_list_source(cfg, &name, source)?;
+                Ok(InputInfo { name, source: source.to_string(), vcenters: t.len(), size: bytes.len() as u64, uploaded: modified(&dest), warnings: w.into_iter().filter(|x| !x.contains("readable by other users")).collect(), error: None })
             }
         }
         Err(e) => Err(anyhow::anyhow!("{}", format!("{e:#}").replace(&tmp.display().to_string(), &name))),

@@ -144,3 +144,9 @@ pub const TEMPLATE: &str = "# VEAT Collector vCenter list (keep this file privat
 fqdn,ip,username,password\n\
 vcenter01.example.local,10.0.0.10,svc-veat@vsphere.local,ChangeMe!\n\
 vcenter02.example.local,,EXAMPLE\\svc-veat,\"pass,with,commas\"\n";
+
+/// Template of a VMware Cloud Director list (same format; collected with `--source vcd`).
+pub const VCD_TEMPLATE: &str = "# VEAT Collector VMware Cloud Director list (keep this file private: chmod 600)\n\
+# collect with --source vcd; username: a provider account of the System organization\n\
+fqdn,ip,username,password\n\
+vcd01.example.local,10.0.0.20,svc-veat@System,ChangeMe!\n";

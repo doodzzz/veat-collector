@@ -42,6 +42,9 @@ function fmtTime(unix) {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+const SOURCES = [['vcenter', 'vCenter Server'], ['vcd', 'VMware Cloud Director']];
+const srcLabel = (s) => (s === 'vcd' ? '<span class="label label-blue">Cloud Director</span>' : '<span class="label">vCenter</span>');
+const srcCount = (n, s) => plural(n, s === 'vcd' ? 'Cloud Director' : 'vCenter');
 function fmtStamp(st) { return st ? st.replace('_', ' ').replace(/\./g, ':') : ''; }
 function fmtSize(b) {
   if (b == null) return '';
@@ -58,7 +61,7 @@ function fmtDur(s) {
   if (m < 60) return `${m} min ${r} s`;
   return `${Math.floor(m / 60)} h ${m % 60} min`;
 }
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const plural = (n, w, pl) => `${n} ${n === 1 ? w : (pl || `${w}s`)}`;
 
 function toast(msg, kind = 'success') {
   let box = $('.toasts');
@@ -178,6 +181,7 @@ const NAV = [
   ['Collections'],
   ['#/exports', 'folder-open', 'Exports'],
   ['#/runs', 'history', 'Runs'],
+  ['#/logs', 'details', 'Logs'],
   ['#/collect', 'play', 'New collection'],
   ['#/schedules', 'calendar', 'Schedules'],
   ['Configuration'],
@@ -256,6 +260,7 @@ const ROUTES = [
   [/^#\/password$/, pagePassword],
   [/^#\/exports$/, pageExports],
   [/^#\/runs$/, pageRuns],
+  [/^#\/logs$/, pageLogs],
   [/^#\/runs\/([\w-]+)$/, pageRun],
   [/^#\/collect$/, pageCollect],
   [/^#\/schedules$/, pageSchedules],
@@ -366,9 +371,9 @@ async function pageExports(el) {
   const stamps = [...new Set(d.entries.filter((e) => e.stamp).map((e) => e.stamp))].sort();
   const canDelete = d.is_vcenter && d.path;
   const actions = [
-    d.vcenters_below ? dl(latestUrl, d.is_vcenter ? 'Download latest export (ZIP)' : `Download latest export of ${plural(d.vcenters_below, 'vCenter')} (ZIP)`, 'btn btn-primary') : '',
+    d.is_vcenter ? dl(latestUrl, 'Download latest export (ZIP)', 'btn btn-primary') : '',
     d.path ? dl(`/api/files/zip?path=${enc(d.path)}`, 'Download this folder (ZIP)', 'btn btn-outline') : '',
-    d.vcenters_below ? `<button class="btn btn-outline" id="upload-here">${ic('upload-cloud')}Upload${d.is_vcenter ? '' : ` latest of ${plural(d.vcenters_below, 'vCenter')}`}</button>` : '',
+    d.is_vcenter ? `<button class="btn btn-outline" id="upload-here">${ic('upload-cloud')}Upload</button>` : '',
     canDelete && stamps.length > 1 ? `<button class="btn btn-outline" id="del-older">${ic('trash')}Delete older</button>` : '',
     canDelete ? `<button class="btn btn-danger-outline" id="del-vc">${ic('trash')}Delete vCenter</button>` : '',
     `<button class="btn btn-outline btn-icon" id="refresh" title="Refresh">${ic('refresh')}</button>`,
@@ -414,15 +419,14 @@ async function pageExports(el) {
     }
     return `<tr class="${e.name === latestStamp ? 'latest' : ''}"><td><div class="name-cell">${kindIcon(e)}${name}</div></td><td>${info}</td><td class="nowrap">${e.dir ? (e.vcenter ? (e.vcenter.source === 'vcd' ? `${plural(e.vcenter.orgs, 'organization')} · ${e.vcenter.vms} VMs` : `${e.vcenter.vms} VMs · ${e.vcenter.hosts} hosts`) : '') : fmtSize(e.size)}</td><td class="nowrap">${fmtTime(e.modified)}</td><td class="act">${act}</td></tr>`;
   }).join('');
-  el.innerHTML = `${head(d.is_vcenter ? d.crumbs[d.crumbs.length - 1].name : 'Exports', d.is_vcenter ? `Exports of this ${folderKind}. The newest workbook is marked Latest.` : 'Everything collected, one folder per vCenter or Cloud Director. Download a single file, a folder as ZIP, or the latest export of every one in one ZIP.', actions.replace('Delete vCenter', `Delete ${folderKind}`))}
+  el.innerHTML = `${head(d.is_vcenter ? d.crumbs[d.crumbs.length - 1].name : 'Exports', d.is_vcenter ? `Exports of this ${folderKind}. The newest workbook is marked Latest.` : 'Everything collected, one folder per vCenter or Cloud Director. Download a single file or a folder as ZIP. The collector summary of each run is under <a href="#/logs">Logs</a>.', actions.replace('Delete vCenter', `Delete ${folderKind}`))}
     ${crumbs}${summary}
     ${d.entries.length ? `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>Name</th><th>Status / type</th><th>Size</th><th>Modified</th><th class="right">Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`
-      : emptyBox('folder', d.path ? 'This folder is empty.' : 'Nothing collected yet.', d.path ? '' : '<p><a class="btn btn-primary" href="#/collect">Start a collection</a></p>')}
-    ${d.summary && !d.is_vcenter ? `<p class="muted small mt-10">Latest run summary: ${dl(`/api/files/download?path=${enc(d.summary)}`, esc(d.summary.split('/').pop()), 'btn btn-sm btn-link')}</p>` : ''}`;
+      : emptyBox('folder', d.path ? 'This folder is empty.' : 'Nothing collected yet.', d.path ? '' : '<p><a class="btn btn-primary" href="#/collect">Start a collection</a></p>')}`;
   $('#refresh', el).onclick = () => route();
   $$('[data-view]', el).forEach((b) => { b.onclick = () => viewFile(b.getAttribute('data-view')); });
   const uh = $('#upload-here', el);
-  if (uh) uh.onclick = () => uploadDialog([d.path || '.'], d.is_vcenter ? `the newest collection of <b>${esc(d.crumbs[d.crumbs.length - 1].name)}</b>` : `the newest collection of each of the ${plural(d.vcenters_below, 'vCenter')} in this folder`);
+  if (uh) uh.onclick = () => uploadDialog([d.path || '.'], `the newest collection of <b>${esc(d.crumbs[d.crumbs.length - 1].name)}</b>`);
   $$('[data-up]', el).forEach((b) => { b.onclick = () => uploadDialog([b.dataset.up], `the newest collection of <b>${esc(b.dataset.up.split('/').pop())}</b>`); });
   const parent = d.crumbs.length > 1 ? d.crumbs[d.crumbs.length - 2].path : '';
   const delVc = async (path, n, kind) => {
@@ -448,6 +452,38 @@ async function pageExports(el) {
 }
 
 /** Confirms, then deletes exports on this server. True when deleted. */
+// ---------------------------------------------------------------- Logs (collector summaries)
+async function pageLogs(el) {
+  const d = await api('GET', '/api/logs');
+  const list = d.summaries;
+  const names = (l) => (l.length > 3 ? `${l.slice(0, 3).map(esc).join(', ')} <span class="muted">+${l.length - 3} more</span>` : l.map(esc).join(', '));
+  const rows = list.map((x) => `<tr><td class="nowrap"><div class="name-cell">${ic('table')}<span class="nm">${esc(x.stamp ? fmtStamp(x.stamp) : x.name)}</span></div><div class="muted small mono">${esc(x.name)}</div></td>
+    <td>${x.folder ? `<a href="#/exports?path=${enc(x.folder)}">${esc(x.folder)}</a>` : '<a href="#/exports">Exports</a>'}</td>
+    <td>${names(x.sources)}</td>
+    <td class="nowrap">${x.ok ? `<span class="st ok">${ic('success-standard')}${x.ok} collected</span>` : ''}${x.failed ? ` <span class="st bad">${ic('error-standard')}${x.failed} failed</span>` : ''}${!x.ok && !x.failed ? '<span class="muted">empty</span>' : ''}</td>
+    <td class="nowrap">${fmtSize(x.size)}</td>
+    <td class="act"><button class="btn btn-sm btn-link" data-view="${esc(x.path)}">${ic('eye')}View</button>${dl(`/api/files/download?path=${enc(x.path)}`, 'Download')}<button class="btn btn-sm btn-link" data-dellog="${esc(x.path)}">${ic('trash')}Delete</button></td></tr>`).join('');
+  el.innerHTML = `${head('Logs', 'Collector summaries: every collection writes one CSV file with a line per vCenter or Cloud Director (status, counts, duration, the export and debug log it wrote, and the error if any). Deleting a summary does not touch the exports or their debug logs.',
+    `${list.length ? `<button class="btn btn-danger-outline" id="del-all">${ic('trash')}Delete all summaries</button>` : ''}<button class="btn btn-outline btn-icon" id="refresh" title="Refresh">${ic('refresh')}</button>`)}
+    ${list.length ? `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>Run</th><th>Output folder</th><th>vCenters / Cloud Directors</th><th>Result</th><th>Size</th><th class="right">Actions</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="muted small mt-10">${plural(list.length, 'summary', 'summaries')}, ${fmtSize(d.size)}.</p>`
+      : emptyBox('details', 'No collector summaries yet.', '<p class="muted">Each collection writes one when it finishes.</p>')}`;
+  $('#refresh', el).onclick = () => route();
+  $$('[data-view]', el).forEach((b) => { b.onclick = () => viewFile(b.dataset.view); });
+  $$('[data-dellog]', el).forEach((b) => { b.onclick = async () => {
+    const path = b.dataset.dellog;
+    const r = await modal({ title: 'Delete summary', ok: 'Delete', danger: true, body: `<p>Delete the collector summary <b>${esc(path.split('/').pop())}</b>? The exports and debug logs stay.</p>`,
+      onOk: async () => api('POST', '/api/logs/delete', { path }) });
+    if (r) { toast('Summary deleted'); route(); }
+  }; });
+  const da = $('#del-all', el);
+  if (da) da.onclick = async () => {
+    const r = await modal({ title: 'Delete all summaries', ok: 'Delete all', danger: true, body: `<p>Delete all ${plural(list.length, 'collector summary', 'collector summaries')} (${fmtSize(d.size)})? The exports and debug logs stay. This cannot be undone.</p>`,
+      onOk: async () => api('POST', '/api/logs/delete', { all: true }) });
+    if (r) { toast(`${plural(r.deleted.length, 'summary', 'summaries')} deleted`); route(); }
+  };
+}
+
 async function deleteExports(req, title, html) {
   const r = await modal({
     title, ok: 'Delete', danger: true,
@@ -713,6 +749,14 @@ async function collectForm(el, sched) {
   const want = qs().get('input');
   const d = sched ? { ...m.defaults, ...sched.options } : m.defaults;
   const usable = inputs.filter((i) => !i.error);
+  // the list asked for (Collect on Data Sources) decides the source; otherwise the saved one
+  const wanted = usable.find((i) => i.name === want);
+  const src0 = wanted ? wanted.source : (d.source || 'vcenter');
+  const listOpts = (src) => {
+    const l = usable.filter((i) => i.source === src);
+    return l.length ? l.map((i) => [i.name, `${i.name} (${srcCount(i.vcenters, src)})`]) : [['', `No ${src === 'vcd' ? 'Cloud Director' : 'vCenter'} list uploaded`]];
+  };
+  const list0 = want || (sched && d.input) || '';
   const running = sched ? null : active.find((r) => r.kind === 'collect');
   const sz = sched ? (sched.timezone || (m.timezones.includes(browserZone()) ? browserZone() : 'local')) : '';
   const schedSet = sched ? `<div class="fieldset"><h3>${ic('calendar')}Schedule</h3><p class="hint">The web service starts this collection at these times. One collection runs at a time: a schedule that comes due during another collection waits for it (up to an hour).</p>
@@ -740,8 +784,8 @@ async function collectForm(el, sched) {
     <div class="form-grid"><form class="clr-form clr-form-horizontal v-form" id="cf" novalidate>
       ${schedSet}
       <div class="fieldset"><h3>${ic('list')}Source</h3><p class="hint">The list holds FQDN, IP, user name and password per vCenter or Cloud Director (up to 50 collected at the same time).</p>
-        ${field('o-source', 'Collect from', select('o-source', [['vcenter', 'vCenter Server'], ['vcd', 'VMware Cloud Director']], d.source || 'vcenter'), '<span id="src-hint"></span>')}
-        ${field('o-input', 'List', select('o-input', usable.length ? usable.map((i) => [i.name, `${i.name} (${plural(i.vcenters, 'server')})`]) : [['', 'No list uploaded']], want || (sched && d.input) || usable[0]?.name || ''), '<a href="#/inputs">Upload or manage lists</a>')}
+        ${field('o-source', 'Collect from', select('o-source', SOURCES, src0), '<span id="src-hint"></span>')}
+        ${field('o-input', 'List', select('o-input', listOpts(src0), list0), '<span id="list-hint"><a href="#/inputs">Upload or manage lists</a></span>')}
         ${field('o-parallel', 'Servers at the same time', `<input class="clr-input" type="number" id="o-parallel" min="1" max="50" value="${d.parallel}">`, '1 to 50')}
       </div>
       <div class="fieldset"><h3>${ic('lock')}Connection</h3>
@@ -842,6 +886,16 @@ async function collectForm(el, sched) {
     return o;
   };
   const form = $('.form-grid', el);
+  const fillLists = () => {
+    const src = v('o-source').value; const cur = v('o-input').value;
+    const opts = listOpts(src);
+    v('o-input').innerHTML = opts.map(([val, t]) => `<option value="${esc(val)}">${esc(t)}</option>`).join('');
+    if (opts.some(([val]) => val === cur)) v('o-input').value = cur;
+    $('#list-hint', el).innerHTML = opts[0][0] ? '<a href="#/inputs">Upload or manage lists</a>'
+      : `Upload a ${src === 'vcd' ? 'Cloud Director' : 'vCenter'} list under <a href="#/inputs">Data Sources</a> first.`;
+  };
+  v('o-source').addEventListener('change', fillLists);
+  fillLists();
   form.addEventListener('input', refresh); form.addEventListener('change', refresh);
   refresh();
   $('#copy', el).onclick = () => copyText($('#cli', el).textContent);
@@ -904,12 +958,14 @@ async function collectForm(el, sched) {
 async function pageInputs(el) {
   const list = await api('GET', '/api/inputs');
   const rows = list.map((i) => `<tr><td><div class="name-cell">${ic('list')}<span class="nm">${esc(i.name)}</span></div></td>
-    <td>${i.error ? `<span class="st bad">${ic('error-standard')}Not usable</span><div class="small">${esc(i.error)}</div>` : plural(i.vcenters, 'server')}${i.warnings.length ? `<div class="small warn-text">${i.warnings.map(esc).join('<br>')}</div>` : ''}</td>
+    <td class="nowrap">${srcLabel(i.source)}</td>
+    <td>${i.error ? `<span class="st bad">${ic('error-standard')}Not usable</span><div class="small">${esc(i.error)}</div>` : srcCount(i.vcenters, i.source)}${i.warnings.length ? `<div class="small warn-text">${i.warnings.map(esc).join('<br>')}</div>` : ''}</td>
     <td class="nowrap">${fmtTime(i.uploaded)}</td><td class="nowrap">${fmtSize(i.size)}</td>
-    <td class="act">${i.error ? '' : `<button class="btn btn-sm btn-link" data-prev="${esc(i.name)}">${ic('eye')}View</button><button class="btn btn-sm btn-link" data-test="${esc(i.name)}">${ic('network-globe')}Test</button><a class="btn btn-sm btn-link" href="#/collect?input=${enc(i.name)}">${ic('play')}Collect</a>`}<button class="btn btn-sm btn-link" data-del="${esc(i.name)}">${ic('trash')}Delete</button></td></tr>`).join('');
-  el.innerHTML = `${head('Data Sources', 'CSV files with the vCenters or Cloud Directors to collect: <span class="mono">fqdn, ip, username, password</span> and an optional <span class="mono">port</span>. A list holds one kind; choose vCenter or Cloud Director when you start a collection (Cloud Director: a <span class="mono">name@System</span> provider account). Passwords are stored on the server readable by the service only, and are never shown or downloadable.', dl('/api/template', 'CSV template', 'btn btn-outline'))}
+    <td class="act">${i.error ? '' : `<button class="btn btn-sm btn-link" data-prev="${esc(i.name)}">${ic('eye')}View</button><button class="btn btn-sm btn-link" data-test="${esc(i.name)}">${ic('network-globe')}Test</button><a class="btn btn-sm btn-link" href="#/collect?input=${enc(i.name)}">${ic('play')}Collect</a>`}<button class="btn btn-sm btn-link" data-src="${esc(i.name)}" data-cur="${esc(i.source)}">${ic('pencil')}Change source</button><button class="btn btn-sm btn-link" data-del="${esc(i.name)}">${ic('trash')}Delete</button></td></tr>`).join('');
+  el.innerHTML = `${head('Data Sources', 'CSV files with the vCenters or Cloud Directors to collect: <span class="mono">fqdn, ip, username, password</span> and an optional <span class="mono">port</span>. A list holds one kind, chosen when you upload it; New collection and Schedules offer only the lists of the source you pick (Cloud Director: a <span class="mono">name@System</span> provider account). Passwords are stored on the server readable by the service only, and are never shown or downloadable.', dl('/api/template', 'vCenter template', 'btn btn-outline') + dl('/api/template?source=vcd', 'Cloud Director template', 'btn btn-outline'))}
     <div class="card"><div class="card-header">${ic('upload')}Upload a list</div><div class="card-block">
       <form class="clr-form clr-form-horizontal v-form" id="up" novalidate>
+        ${field('u-source', 'The list holds', select('u-source', [['vcenter', 'vCenter Servers'], ['vcd', 'VMware Cloud Director sites']], 'vcenter'))}
         ${field('u-file', 'CSV file', '<input type="file" id="u-file" accept=".csv,text/csv">', 'Checked with the same rules as the command line; errors name the line.')}
         ${field('u-name', 'Save as', '<input class="clr-input" id="u-name" placeholder="(file name)">', 'Optional name, e.g. production.csv')}
         <div class="clr-form-control"><label class="clr-control-label"></label><div class="clr-control-container"><div class="clr-checkbox-wrapper"><input type="checkbox" class="clr-checkbox" id="u-replace"><label for="u-replace">Replace a list with the same name</label></div></div></div>
@@ -917,15 +973,15 @@ async function pageInputs(el) {
         <div id="u-err" class="mt-12"></div>
       </form></div></div>
     <div class="section-title">${ic('list')}Lists</div>
-    ${list.length ? `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>Name</th><th>Servers</th><th>Uploaded</th><th>Size</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyBox('list', 'No lists uploaded yet.')}`;
+    ${list.length ? `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>Name</th><th>Source</th><th>Servers</th><th>Uploaded</th><th>Size</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyBox('list', 'No lists uploaded yet.')}`;
   $('#up', el).onsubmit = async (e) => {
     e.preventDefault();
     const f = $('#u-file', el).files[0];
     if (!f) { toast('Choose a CSV file', 'warn'); return; }
-    const fd = new FormData(); fd.append('file', f); fd.append('name', $('#u-name', el).value.trim()); fd.append('replace', $('#u-replace', el).checked ? '1' : '0');
+    const fd = new FormData(); fd.append('file', f); fd.append('name', $('#u-name', el).value.trim()); fd.append('replace', $('#u-replace', el).checked ? '1' : '0'); fd.append('source', $('#u-source', el).value);
     try {
       const r = await api('POST', '/api/inputs', fd);
-      toast(`${r.name}: ${plural(r.vcenters, 'server')}`);
+      toast(`${r.name}: ${srcCount(r.vcenters, r.source)}`);
       route();
     } catch (ex) { $('#u-err', el).innerHTML = alertBox('error', esc(ex.message)); }
   };
@@ -936,16 +992,23 @@ async function pageInputs(el) {
       await modal({ title: p.name, ok: '', cancel: 'Close', size: 'modal-lg', body: `${p.warnings.length ? alertBox('warn', p.warnings.map(esc).join('<br>')) : ''}<table class="table table-compact"><thead><tr><th>#</th><th>FQDN</th><th>IP</th><th>Port</th><th>User name</th><th>Password</th></tr></thead><tbody>${p.rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.fqdn)}</td><td>${esc(r.ip)}</td><td>${r.port}</td><td>${esc(r.username)}</td><td>${esc(r.password)}</td></tr>`).join('')}</tbody></table>` });
     } catch (ex) { toast(ex.message, 'error'); }
   }; });
-  $$('[data-test]', el).forEach((b) => { b.onclick = () => testList(b.dataset.test); });
+  $$('[data-test]', el).forEach((b) => { b.onclick = () => testList(b.dataset.test, list.find((i) => i.name === b.dataset.test)?.source); });
+  $$('[data-src]', el).forEach((b) => { b.onclick = async () => {
+    const name = b.dataset.src;
+    const r = await modal({ title: 'Change source', ok: 'Save',
+      body: `<p>What does <b>${esc(name)}</b> hold?</p><div class="clr-form v-form">${field('c-source', 'The list holds', select('c-source', [['vcenter', 'vCenter Servers'], ['vcd', 'VMware Cloud Director sites']], b.dataset.cur))}</div>`,
+      onOk: async (w) => api('POST', `/api/inputs/${enc(name)}/source`, { source: $('#c-source', w).value }) });
+    if (r) { toast(`${name}: ${r.source === 'vcd' ? 'Cloud Director sites' : 'vCenter Servers'}`); route(); }
+  }; });
 }
 
-async function testList(name) {
+async function testList(name, source = 'vcenter') {
   const cas = await api('GET', '/api/ca');
-  const body = `<p class="muted">Signs in to every server of <b>${esc(name)}</b> and checks what the account can read. Nothing is written.</p>
-    <div class="clr-form v-form">${field('t-source', 'The list holds', select('t-source', [['vcenter', 'vCenter Servers'], ['vcd', 'VMware Cloud Directors']], 'vcenter'))}${toggle('t-verify', 'Verify certificates', true)}
+  const body = `<p class="muted">Signs in to every ${source === 'vcd' ? 'Cloud Director' : 'vCenter'} of <b>${esc(name)}</b> and checks what the account can read. Nothing is written.</p>
+    <div class="clr-form v-form">${toggle('t-verify', 'Verify certificates', true)}
     <div id="t-ca" class="check-list ca-pick">${cas.map((c) => `<div class="clr-checkbox-wrapper"><input type="checkbox" class="clr-checkbox" id="tca-${esc(c.name)}" value="${esc(c.name)}" checked><label for="tca-${esc(c.name)}">${esc(c.name)}</label></div>`).join('') || '<span class="muted small">No CA certificates uploaded: the system trust store is used.</span>'}</div></div>`;
   await modal({ title: 'Test connections', body, ok: 'Start test', onOk: async (w) => {
-    const r = await api('POST', '/api/runs', { kind: 'check', options: { input: name, source: $('#t-source', w).value, verify_tls: $('#t-verify', w).checked, ca: $$('#t-ca input:checked', w).map((c) => c.value) } });
+    const r = await api('POST', '/api/runs', { kind: 'check', options: { input: name, source, verify_tls: $('#t-verify', w).checked, ca: $$('#t-ca input:checked', w).map((c) => c.value) } });
     location.hash = `#/runs/${r.id}`;
   } });
 }
