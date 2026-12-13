@@ -25,6 +25,19 @@ const HOST_PROPS: &[&str] = &[
     "summary|parentVcenter", "summary|parentCluster", "summary|parentDatacenter", "summary|version", "summary|version_4d", "runtime|connectionState", "runtime|maintenanceState",
     "runtime|powerState",
 ];
+/// Appliance nodes and their clusters other adapters report: VCF Operations itself (analytics
+/// nodes, cloud proxies), NSX Manager and Avi Load Balancer controllers.
+pub const NODE_KINDS: &[(&str, &[&str])] = &[
+    ("vCenter Operations Adapter", &["vC-Ops-Cluster", "vC-Ops-Node", "Cloud-Proxy"]),
+    ("NSXTAdapter", &["ManagementCluster", "ManagementNode"]),
+    ("AviAdapter", &["ControllerCluster", "AviControllerNode"]),
+];
+/// Properties kept for those nodes and clusters (a VCF Operations node has hundreds).
+const NODE_PROPS: &[&str] = &[
+    "build_number", "config|numOfvCpus", "ClusterState", "FQDN", "ManagementIP", "NSXTManagerNodeVersion", "FormFactor", "ConnectivityStatus|ManagerConnectivityProperty",
+    "HasVipAssigned", "VIPv4", "OverallClusterStatus", "NSXTProductVersion", "Configuration|NodeIP", "Configuration|NodeName", "Configuration|NodeRole", "Configuration|AviNodeVersion",
+    "Status|NodeStatus", "Configuration|ClusterName", "Configuration|AviVersion", "Configuration|ClusterFQDN", "Status|ClusterState",
+];
 /// Management Services adapter: resource kinds of the services themselves (their parent is the
 /// VCF Services Runtime cluster); everything else is a part of one of them.
 pub const VMSP_APPS: &[&str] = &["vcf-fleet-lcm", "vcf-fleet-depot", "salt-raas", "ops-logs", "vcf-sddc-lcm", "salt", "vidb", "telemetry-acceptor", "vcf-obs-data-platform", "vsp"];
@@ -91,6 +104,8 @@ pub struct Data {
     pub fleet_errors: Vec<(String, String)>,
     /// ESX hosts VCF Operations' vCenter adapters report, `_props` limited to `HOST_PROPS`.
     pub hosts: Vec<Value>,
+    /// Appliance nodes and clusters of `NODE_KINDS`, `_props` limited to `NODE_PROPS`.
+    pub nodes: Vec<Value>,
     /// Management Services: application resource id -> its children (services, databases).
     pub vmsp_children: HashMap<String, Vec<Value>>,
     /// Fleet Lifecycle: `{address, version, system, health}`.
@@ -343,6 +358,19 @@ pub async fn fetch(ops: &Ops, o: &Opts, key: &str, session: &Value) -> anyhow::R
             let mut r = clean(r);
             r["_props"] = Value::Array(p);
             d.hosts.push(r);
+        }
+    }
+    // appliance nodes: VCF Operations, NSX Manager, Avi controllers
+    for (ak, rks) in NODE_KINDS {
+        let Some(k) = d.kinds.keys().find(|x| x.eq_ignore_ascii_case(ak)).cloned() else { continue };
+        let ns = ops.query("appliance nodes", "/api/resources/query", &json!({"adapterKind": [k], "resourceKind": rks}), "resourceList").await.unwrap_or_default();
+        let ids: Vec<String> = ns.iter().map(|r| text(r.get("identifier"))).filter(|s| !s.is_empty()).collect();
+        let mut props = properties(ops, "appliance node properties", &ids, Some(NODE_PROPS)).await;
+        for r in ns {
+            let p = props.remove(&text(r.get("identifier"))).unwrap_or_default();
+            let mut r = clean(r);
+            r["_props"] = Value::Array(p);
+            d.nodes.push(r);
         }
     }
 

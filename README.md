@@ -1,4 +1,4 @@
-# VEAT Collector 1.10.1
+# VEAT Collector 1.10.2
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
 one, an **inventory workbook in the layout VEAT imports**
@@ -16,7 +16,7 @@ their compliance, and the VCF integration's inventory, into
 `VEAT-Collector_vcfops_export_<VCF Operations>_<date>.xlsx` (19 sheets). Passwords are never
 read. Since 1.10.1 the instances, domains, components (with versions, ESX hosts included) and
 management services come from VCF Operations' own inventory, so they are filled even when Fleet
-Lifecycle does not answer. See *VCF Operations* below.
+Lifecycle does not answer; since 1.10.2 the component nodes too. See *VCF Operations* below.
 
 Since 1.9.0 (web page): a **Logs** page holds the collector summaries (one CSV per
 collection run), each deletable, or all at once; they no longer appear among the exports.
@@ -625,6 +625,8 @@ reads what it knows:
 * the **VCF Management Services adapter** (each VCF Services Runtime cluster and the
   management services running on it, with their parts);
 * the **vCenter adapters** (ESX hosts: version, cluster, connection state);
+* VCF Operations' **own nodes** and cloud proxies, the **NSX Manager nodes** and the **Avi Load
+  Balancer controllers** its adapters report (address, version, size, state);
 * the **management services registered** in VCF Operations (address, version, certificate);
 * every **adapter instance** and whether it collects.
 
@@ -642,7 +644,7 @@ sheets, each with a `VCF Operations` column at the end:
 | --- | --- |
 | VCF Operations and the fleet | `vcfopsSite` (VCF Operations version and node status, Fleet Lifecycle version, target and available versions and the errors it answered with, counts of everything below, expired and expiring certificates and passwords, adapter instances reporting a problem, the account's roles), `vcfopsNodeService` (the VCF Operations services and their health) |
 | VCF instances and domains | `vcfopsInstance` (one row per VCF instance, that is per SDDC Manager: VCF version, health, management vCenter, domains, VCF Services Runtime clusters, the VCF integration's collection and last collection; from Fleet Lifecycle when it answers: primary, SDDC group, SDDC Lifecycle, software depot, status, backup schedules and storage, SDDC group and depot certificate expiry), `vcfopsDomain` (management and workload domains: instance, type, vCenter and NSX Manager with their versions, principal storage, clusters, ESX hosts and their versions, state in VCF and in VCF Operations, health, certificates and password accounts with how many are expired or expiring) |
-| Deployed components and versions | `vcfopsComponent` (every component of the fleet and of each instance, ESX hosts included: scope, instance, domain, cluster, version, type, FQDN, status, health, certificate expiry and where the row comes from; from Fleet Lifecycle also deployment, size, nodes and import status), `vcfopsComponentNode` (their nodes, from Fleet Lifecycle), `vcfopsReleaseVersion` (the VCF releases Fleet Lifecycle knows, with the component versions of each) |
+| Deployed components and versions | `vcfopsComponent` (every component of the fleet and of each instance, ESX hosts included: scope, instance, domain, cluster, version, type, FQDN, status, health, certificate expiry and where the row comes from; from Fleet Lifecycle also deployment, size and import status; node counts from Fleet Lifecycle, else from the nodes VCF Operations knows), `vcfopsComponentNode` (their nodes: Fleet Lifecycle's lists, then the nodes VCF Operations knows that Fleet Lifecycle did not list — its own nodes and cloud proxies, NSX Manager nodes, Avi controllers, VCF Services Runtime nodes — with instance, domain, cluster, type, address, version, size, status, health and source), `vcfopsReleaseVersion` (the VCF releases Fleet Lifecycle knows, with the component versions of each; only Fleet Lifecycle has this list, so it stays empty when Fleet Lifecycle does not answer) |
 | Management services | `vcfopsMgmtService` (fleet-level services such as Fleet Lifecycle, Software Depot, Salt RaaS and Log Management, and instance-level services such as SDDC Lifecycle, Salt Master, Identity Broker, Telemetry, Real-time Metrics and the VCF Services Runtime itself: scope, instance, version, VCF Services Runtime cluster and its type, health, collection status, the parts it is made of, the endpoint registered in VCF Operations and its certificate; then registered services that run elsewhere) |
 | What VCF Operations monitors | `vcfopsAdapterInstance` (every adapter instance: type, name, target, instance, collector, last collection, resources and metrics collected, the message it reports) |
 | Certificates | `vcfopsCertificate` (every fleet-managed certificate: appliance, instance, domain, VCF component, endpoint, purpose, chain role, subject, issuer, SANs, CA type, status, days to expire, expiry date, **Expiry state** Expired / Expiring / OK, auto renew and its last failure; soonest expiry first), `vcfopsCertAuthority` (the configured certificate authorities, without secrets) |

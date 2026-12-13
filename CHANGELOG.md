@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.10.2 (2026-12-13)
+
+VCF Operations source: component nodes without Fleet Lifecycle.
+
+- **`vcfopsComponentNode` is filled from VCF Operations when Fleet Lifecycle does not list
+  the nodes.** Read now (with only the properties the sheet needs): VCF Operations' own
+  analytics nodes and cloud proxies, NSX Manager nodes, Avi Load Balancer controllers, and the
+  nodes of each VCF Services Runtime cluster (from the VCF Management Services adapter; a stale
+  copy without a node UUID gives way to the real one). Fleet Lifecycle's node lists come
+  first; a VCF Operations node with the same FQDN, IP address or name is not listed twice.
+  New columns: Domain, Cluster, Health and Source.
+- **`vcfopsComponent`:** the Avi Load Balancer controller cluster is listed (version, state,
+  health; instance and domain from the NSX Manager and SDDC Manager its adapter names), and
+  `Nodes` counts the nodes VCF Operations knows when Fleet Lifecycle gives none (empty, not 0,
+  when nothing is known).
+- **`vcfopsSite`:** `Fleet components` and `Instance components` count every component in
+  `vcfopsComponent` (1.10.1 counted only Fleet Lifecycle's list, so 0 when it failed; ESX
+  hosts stay in `ESX hosts`); new column `Component nodes`.
+- `vcfopsReleaseVersion` still comes from Fleet Lifecycle only: neither VCF Operations' API
+  nor its adapters hold the component versions of each VCF release.
+
 ## 1.10.1 (2026-12-13)
 
 VCF Operations source, matched to a real VCF Operations 9.1.1.

@@ -548,13 +548,13 @@ One row: the Cloud Director, its version, the API version, the collector version
 
 Generated from `veat-collector layout --source vcfops`. A VCF Operations collection (`--source vcfops`, VCF Operations 9.1 or later) writes `VEAT-Collector_vcfops_export_<VCF Operations>_YYYY-MM-DD_HH.MM.SS.xlsx` with these 19 sheets in this order (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet in `VEAT-Collector_vcfops_export_<VCF Operations>_YYYY-MM-DD_HH.MM.SS_csv/`). Formatting is the same as the vCenter workbook. Every sheet ends with `VCF Operations`, its address as typed in the list (with `:<port>` when not 443). Rows are sorted by their first three columns, except `vcfopsCertificate` and `vcfopsPassword` (soonest expiry first), `vcfopsReleaseVersion` (Fleet Lifecycle's order) and `vcfopsMgmtService` (fleet-level services first, then instance-level, then the rest). VEAT does not import this workbook yet.
 
-Dates are in the collector's time zone; days are whole days counted from the collection time. Fields that VCF Operations or Fleet Lifecycle does not report stay empty. Since 1.10.1 the instances, domains, components and management services come from VCF Operations' own inventory; Fleet Lifecycle adds its own columns and rows when it answers (`vcfopsComponentNode`, `vcfopsReleaseVersion` and the SDDC Lifecycle columns of `vcfopsInstance` depend on it). Each Fleet Lifecycle list is read on its own; failures are named in one warning and on `vcfopsSite`.
+Dates are in the collector's time zone; days are whole days counted from the collection time. Fields that VCF Operations or Fleet Lifecycle does not report stay empty. Since 1.10.1 the instances, domains, components and management services come from VCF Operations' own inventory, and since 1.10.2 the component nodes too; Fleet Lifecycle adds its own columns and rows when it answers (`vcfopsReleaseVersion` and the SDDC Lifecycle columns of `vcfopsInstance` depend on it). Each Fleet Lifecycle list is read on its own; failures are named in one warning and on `vcfopsSite`.
 
 ### vcfopsSite
 
-26 columns: `VCF Operations version` · `Node status` · `Fleet Lifecycle version` · `Fleet Lifecycle target version` · `Available target versions` · `Fleet Lifecycle up` · `Fleet Lifecycle address` · `Fleet Lifecycle errors` · `VCF integrations` · `Adapter instances` · `Adapter instances reporting a problem` · `VCF instances` · `Domains` · `Fleet components` · `Instance components` · `Management services` · `ESX hosts` · `Certificates` · `Expired certificates` · `Certificates expiring within 30 days` · `Password accounts` · `Expired passwords` · `Passwords expiring within 14 days` · `Password policies` · `Roles of the account` · `VCF Operations`
+27 columns: `VCF Operations version` · `Node status` · `Fleet Lifecycle version` · `Fleet Lifecycle target version` · `Available target versions` · `Fleet Lifecycle up` · `Fleet Lifecycle address` · `Fleet Lifecycle errors` · `VCF integrations` · `Adapter instances` · `Adapter instances reporting a problem` · `VCF instances` · `Domains` · `Fleet components` · `Instance components` · `Component nodes` · `Management services` · `ESX hosts` · `Certificates` · `Expired certificates` · `Certificates expiring within 30 days` · `Password accounts` · `Expired passwords` · `Passwords expiring within 14 days` · `Password policies` · `Roles of the account` · `VCF Operations`
 
-One row: VCF Operations (version, node status, the roles of the account), Fleet Lifecycle (version, target version, versions it can move to, whether it is up, its address, and the errors its reads answered with) and the number of VCF instances, domains, fleet and instance components, management services, ESX hosts, certificates, password accounts and password policies, with how many certificates and passwords are expired or expiring, how many VCF integrations and adapter instances there are and how many adapter instances report a problem. The two *expiring within* headers carry the windows of the run (`--cert-warn-days`, `--password-warn-days`).
+One row: VCF Operations (version, node status, the roles of the account), Fleet Lifecycle (version, target version, versions it can move to, whether it is up, its address, and the errors its reads answered with) and the number of VCF instances, domains, fleet and instance components (the rows of `vcfopsComponent` by scope, ESX hosts left out), component nodes, management services, ESX hosts, certificates, password accounts and password policies, with how many certificates and passwords are expired or expiring, how many VCF integrations and adapter instances there are and how many adapter instances report a problem. The two *expiring within* headers carry the windows of the run (`--cert-warn-days`, `--password-warn-days`).
 
 ### vcfopsNodeService
 
@@ -578,13 +578,20 @@ One row per domain the VCF integration reports (`VCFDomain` resources): type, vC
 
 22 columns: `Scope` · `Instance` · `Domain` · `Cluster` · `Component` · `Version` · `Type` · `Deployment` · `Size` · `FQDN` · `Status` · `Health` · `Nodes` · `vCenter` · `VCF Services Runtime` · `Runtime cluster type` · `Import status` · `Certificate expires` · `Certificate days left` · `Component ID` · `Source` · `VCF Operations`
 
-One row per deployed component. Fleet Lifecycle's list first (scope `FLEET` or `INSTANCE`, version, type, `OVA` or VCF Services Runtime deployment, size, status, nodes, vCenter, runtime cluster, import status, certificate), then what VCF Operations knows that Fleet Lifecycle did not list: the management services registered in VCF Operations (version and certificate), the applications Infrastructure Health monitors (SDDC Manager, vCenter, NSX Manager, vSAN, VCF Operations, logs, networks, automation; version from `APPLICATION|VERSION`, NSX also from its adapter, and health) and the ESX hosts of the vCenter adapters (version, cluster, connection, maintenance and power state, health). `Instance` and `Domain` are found by address (SDDC Manager, a domain's vCenter or NSX Manager, a VCF Services Runtime cluster); `Source` says where the row comes from.
+One row per deployed component. Fleet Lifecycle's list first (scope `FLEET` or `INSTANCE`, version, type, `OVA` or VCF Services Runtime deployment, size, status, nodes, vCenter, runtime cluster, import status, certificate), then what VCF Operations knows that Fleet Lifecycle did not list: the management services registered in VCF Operations (version and certificate), the applications Infrastructure Health monitors (SDDC Manager, vCenter, NSX Manager, vSAN, VCF Operations, logs, networks, automation; version from `APPLICATION|VERSION`, NSX also from its adapter, and health), the Avi Load Balancer controller clusters the Avi adapter reports (version, cluster state, health; instance and domain from the NSX Manager and SDDC Manager the adapter names) and the ESX hosts of the vCenter adapters (version, cluster, connection, maintenance and power state, health). `Instance` and `Domain` are found by address (SDDC Manager, a domain's vCenter or NSX Manager, a VCF Services Runtime cluster); `Source` says where the row comes from. `Nodes` is Fleet Lifecycle's node count, else the number of nodes VCF Operations knows for that component (empty when none).
 
 ### vcfopsComponentNode
 
-10 columns: `Component` · `Node` · `Instance` · `Node type` · `FQDN` · `IP address` · `Version` · `Size` · `Status` · `VCF Operations`
+14 columns: `Component` · `Node` · `Instance` · `Domain` · `Cluster` · `Node type` · `FQDN` · `IP address` · `Version` · `Size` · `Status` · `Health` · `Source` · `VCF Operations`
 
-One row per node of each Fleet Lifecycle component: node type, FQDN, IP address, version, size and status.
+One row per node of each Fleet Lifecycle component (node type, FQDN, IP address, version, size and status), then the nodes VCF Operations knows that Fleet Lifecycle did not list (same FQDN, IP address or name counts as listed):
+
+* VCF Operations' own analytics nodes and cloud proxies (`vC-Ops-Node`, `Cloud-Proxy`): address, build number, vCPUs; `Cluster` is the VCF Operations cluster.
+* NSX Manager nodes (`ManagementNode`): FQDN, management IP, version, form factor, connectivity, whether it holds the VIP; `Cluster` is the manager cluster's address, `Instance` and `Domain` found by it.
+* Avi Load Balancer controllers (`AviControllerNode`): IP address, role (leader, follower), version, node status; `Cluster` is the controller cluster's host name.
+* VCF Services Runtime nodes (`vmsp-platform-node` of the VCF Management Services adapter): cluster, management or consumption cluster, vCPUs and memory; a stale copy without a node UUID gives way to the real one.
+
+`Health` is VCF Operations' health of the node; `Source` says where the row comes from.
 
 ### vcfopsMgmtService
 
@@ -596,7 +603,7 @@ One row per management service the VCF Management Services adapter sees on a VCF
 
 6 columns: `VCF release` · `Component` · `Type` · `Lifecycle by` · `Versions` · `VCF Operations`
 
-One row per VCF release and component that Fleet Lifecycle knows (`/v1/release-versions`), in Fleet Lifecycle's order: component type, who manages its lifecycle and the versions of that release. Empty when Fleet Lifecycle does not answer.
+One row per VCF release and component that Fleet Lifecycle knows (`/v1/release-versions`), in Fleet Lifecycle's order: component type, who manages its lifecycle and the versions of that release. Empty when Fleet Lifecycle does not answer: neither VCF Operations' API nor its adapters hold this list.
 
 ### vcfopsCertificate
 

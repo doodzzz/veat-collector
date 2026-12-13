@@ -189,10 +189,7 @@ pub fn prop(r: &Value, name: &str) -> String {
 
 /// Collection status of a resource ("DATA_RECEIVING" -> "Data receiving").
 fn collection_status(r: &Value) -> String {
-    let s = r.pointer("/resourceStatusStates/0/resourceStatus").map(|x| text(Some(x))).unwrap_or_default();
-    let s = s.replace('_', " ").to_lowercase();
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    pretty(&r.pointer("/resourceStatusStates/0/resourceStatus").map(|x| text(Some(x))).unwrap_or_default())
 }
 
 fn health_of(r: Option<&Value>) -> String {
@@ -463,6 +460,19 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
 
     let comps: Vec<Value> = d.components.iter().map(|c| { let mut c = c.clone(); c["_instance"] = json!(m.instance_of_lcm.get(&text(c.get("sddcLcmId"))).cloned().unwrap_or_default()); c["_name"] = json!(component_name(&c)); c["_source"] = json!("Fleet Lifecycle"); c }).collect();
     let svc_rows = mgmt_services(d, &m, &comps);
+    let mut all_comps = ops_components(d, &m, &comps, ctx);
+    let nodes = component_nodes(d, &m, &comps, ctx);
+    // nodes per component: Fleet Lifecycle's own list, else the nodes VCF Operations knows for it
+    for c in all_comps.iter_mut() {
+        let n = if c.get("nodes").is_some() {
+            Some(crate::jsheet::arr(c, "nodes").len())
+        } else {
+            let (name, fq) = (text(c.get("_name")), text(c.get("fqdn")));
+            Some(nodes.iter().filter(|x| !fq.is_empty() && text(x.get("_component")) == name && text(x.get("_compFqdn")).eq_ignore_ascii_case(&fq)).count()).filter(|n| *n > 0)
+        };
+        c["_nodes"] = json!(n);
+    }
+    let comp_scope = |s: &str| all_comps.iter().filter(|c| text(c.get("scope")) == s && text(c.get("componentType")) != "HostSystem").count();
 
     // ---------------- VCF Operations and the fleet
     let site = json!({
@@ -473,8 +483,7 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
         "integrations": d.adapters.len(), "adapters": d.monitored.len(),
         "adapterProblems": d.monitored.iter().filter(|a| !text(a.get("messageFromAdapterInstance")).is_empty()).count(),
         "instances": m.instances.len(), "domains": d.domains.len(),
-        "fleetComponents": d.components.iter().filter(|c| text(c.get("scope")) == "FLEET").count(),
-        "instanceComponents": d.components.iter().filter(|c| text(c.get("scope")) == "INSTANCE").count(),
+        "fleetComponents": comp_scope("FLEET"), "instanceComponents": comp_scope("INSTANCE"), "nodes": nodes.len(),
         "services": svc_rows.len(), "hosts": d.hosts.len(), "certs": d.certificates.len(), "certsExpired": n_expired_certs, "certsExpiring": n_expiring_certs,
         "pw": d.passwords.len(), "pwExpired": n_expired_pw, "pwExpiring": n_expiring_pw, "policies": d.policies.len(),
     });
@@ -494,6 +503,7 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
         r.i("Domains", v, "domains");
         r.i("Fleet components", v, "fleetComponents");
         r.i("Instance components", v, "instanceComponents");
+        r.i("Component nodes", v, "nodes");
         r.i("Management services", v, "services");
         r.i("ESX hosts", v, "hosts");
         r.i("Certificates", v, "certs");
@@ -612,7 +622,6 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
     }));
 
     // ---------------- deployed components, management services, versions
-    let all_comps = ops_components(d, &m, &comps, ctx);
     out.push(sheet("vcfopsComponent", &all_comps, ctx, |r, v| {
         r.t("Scope", scope_name(&text(v.get("scope"))));
         r.s("Instance", v, "_instance");
@@ -626,7 +635,7 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
         r.t("FQDN", { let f = text(v.get("fqdn")); if text(v.get("componentType")) == "HostSystem" { ctx.host(&f) } else { f } });
         r.s("Status", v, "_status");
         r.s("Health", v, "_health");
-        r.n("Nodes", if v.is_null() { None } else { Some(crate::jsheet::arr(v, "nodes").len() as i64) });
+        r.n("Nodes", if v.is_null() { None } else { int(v.get("_nodes")) });
         r.s("vCenter", v, "vcenter.fqdn");
         r.s("VCF Services Runtime", v, "vspCluster.fqdn");
         r.s("Runtime cluster type", v, "vspCluster.type");
@@ -636,27 +645,20 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
         r.s("Component ID", v, "id");
         r.s("Source", v, "_source");
     }));
-    let nodes: Vec<Value> = comps
-        .iter()
-        .flat_map(|c| {
-            crate::jsheet::arr(c, "nodes").into_iter().map(|n| {
-                let mut n = n.clone();
-                n["_component"] = c["_name"].clone();
-                n["_instance"] = json!(m.instance_of_lcm.get(&text(n.get("sddcLcmId"))).cloned().unwrap_or_else(|| text(c.get("_instance"))));
-                n
-            }).collect::<Vec<_>>()
-        })
-        .collect();
     out.push(sheet("vcfopsComponentNode", &nodes, ctx, |r, v| {
         r.s("Component", v, "_component");
         r.s("Node", v, "name");
         r.s("Instance", v, "_instance");
+        r.s("Domain", v, "_domain");
+        r.s("Cluster", v, "_cluster");
         r.s("Node type", v, "nodeType");
         r.s("FQDN", v, "fqdn");
         r.s("IP address", v, "ipAddress");
         r.s("Version", v, "version");
         r.s("Size", v, "size");
         r.s("Status", v, "status");
+        r.s("Health", v, "_health");
+        r.s("Source", v, "_source");
     }));
     out.push(sheet_ordered("vcfopsMgmtService", &svc_rows, ctx, |r, v| {
         r.s("Scope", v, "scope");
@@ -1018,16 +1020,7 @@ fn ops_components(d: &Data, m: &Map, fleet: &[Value], ctx: &Ctx) -> Vec<Value> {
     let mut out: Vec<Value> = fleet.to_vec();
     let have = |out: &Vec<Value>, name: &str, fq: &str| out.iter().any(|c| !fq.is_empty() && text(c.get("fqdn")).eq_ignore_ascii_case(fq) && text(c.get("_name")).eq_ignore_ascii_case(name));
     let self_host = host_of(&ctx.server);
-    // instance and domain of an address: SDDC Manager, a domain's vCenter or NSX Manager
-    let place = |fq: &str| -> (String, String) {
-        if let Some(i) = m.instances.iter().find(|i| !fq.is_empty() && text(i.get("sddc")) == fq) {
-            return (text(i.get("name")), String::new());
-        }
-        if let Some(x) = m.domains.iter().find(|x| !fq.is_empty() && (text(x.get("vc")) == fq || text(x.get("nsx")) == fq)) {
-            return (text(x.get("instance")), text(x.get("name")));
-        }
-        (String::new(), String::new())
-    };
+    let place = |fq: &str| place_of(m, fq);
     // instance of a VCF Services Runtime / Real-time Metrics address (by the SDDC Manager UUID its adapter names)
     let instance_by_uuid = |uuid: &str| m.instances.iter().find(|i| !uuid.is_empty() && text(i.get("uuid")).eq_ignore_ascii_case(uuid)).map(|i| text(i.get("name"))).unwrap_or_default();
     let instance_of_service = |fq: &str| -> String {
@@ -1081,6 +1074,15 @@ fn ops_components(d: &Data, m: &Map, fleet: &[Value], ctx: &Ctx) -> Vec<Value> {
                 "_health": text(r.get("resourceHealth")), "_status": collection_status(r), "_certExpiry": null, "_source": "VCF Operations (Infrastructure Health)"}));
         }
     }
+    // Avi Load Balancer controller clusters the Avi adapter reports
+    for c in d.nodes.iter().filter(|r| kind_of(r).eq_ignore_ascii_case("ControllerCluster")) {
+        let fq = avi_host(c);
+        let (inst, dom) = avi_place(d, m, &fq);
+        let st = prop(c, "Status|ClusterState");
+        rows.push(json!({"scope": if inst.is_empty() { "" } else { "INSTANCE" }, "_instance": inst, "_domain": dom, "_name": "Avi Load Balancer", "version": prop(c, "Configuration|AviVersion"),
+            "componentType": "ControllerCluster", "fqdn": fq, "_health": text(c.get("resourceHealth")), "_status": if st.is_empty() { collection_status(c) } else { pretty(&st) },
+            "_certExpiry": null, "_source": "VCF Operations (Avi adapter)"}));
+    }
     // ESX hosts the vCenter adapters report
     let mut hosts: Vec<&Value> = d.hosts.iter().collect();
     hosts.sort_by_key(|h| (prop(h, "summary|parentVcenter"), prop(h, "summary|parentCluster"), text(h.pointer("/resourceKey/name"))));
@@ -1095,6 +1097,151 @@ fn ops_components(d: &Data, m: &Map, fleet: &[Value], ctx: &Ctx) -> Vec<Value> {
     }
     for x in rows {
         if !have(&out, &text(x.get("_name")), &text(x.get("fqdn"))) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// Instance and domain of an address: SDDC Manager, a domain's vCenter or NSX Manager.
+fn place_of(m: &Map, fq: &str) -> (String, String) {
+    if let Some(i) = m.instances.iter().find(|i| !fq.is_empty() && text(i.get("sddc")) == fq) {
+        return (text(i.get("name")), String::new());
+    }
+    if let Some(x) = m.domains.iter().find(|x| !fq.is_empty() && (text(x.get("vc")) == fq || text(x.get("nsx")) == fq)) {
+        return (text(x.get("instance")), text(x.get("name")));
+    }
+    (String::new(), String::new())
+}
+
+/// "CLUSTER_ACTIVE" -> "Cluster active".
+fn pretty(s: &str) -> String {
+    let s = s.replace('_', " ").to_lowercase();
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// Address of an Avi controller cluster or node (the cluster's host name).
+fn avi_host(r: &Value) -> String {
+    let h = host_of(&ident(r, "Avi_Hostname"));
+    if h.is_empty() { host_of(&prop(r, "Configuration|ClusterFQDN")) } else { h }
+}
+
+/// Instance and domain of an Avi controller cluster: the NSX Manager and SDDC Manager its
+/// adapter instance names.
+fn avi_place(d: &Data, m: &Map, host: &str) -> (String, String) {
+    let Some(a) = d.monitored.iter().find(|a| adapter_kind_of(a).eq_ignore_ascii_case("AviAdapter") && !host.is_empty() && host_of(&ident(a, "Avi_Hostname")) == host) else {
+        return (String::new(), String::new());
+    };
+    let (inst, dom) = place_of(m, &host_of(&ident(a, "NSXTHOST")));
+    if inst.is_empty() { (adapter_instance(a, m), dom) } else { (inst, dom) }
+}
+
+/// "12.0" -> 12, for capacities VCF Operations reports as decimals.
+fn num(s: &str) -> Option<f64> {
+    s.trim().parse::<f64>().ok().filter(|x| x.is_finite() && *x > 0.0)
+}
+
+/// Nodes of the deployed components: Fleet Lifecycle's lists, then the appliance nodes VCF
+/// Operations knows that Fleet Lifecycle did not list (VCF Operations' own nodes and cloud
+/// proxies, NSX Manager nodes, Avi controllers, VCF Services Runtime nodes). `_compFqdn` is the
+/// address of the component a VCF Operations node belongs to.
+fn component_nodes(d: &Data, m: &Map, fleet: &[Value], ctx: &Ctx) -> Vec<Value> {
+    let mut out: Vec<Value> = fleet
+        .iter()
+        .flat_map(|c| {
+            crate::jsheet::arr(c, "nodes").into_iter().map(|n| {
+                let mut n = n.clone();
+                n["_component"] = c["_name"].clone();
+                n["_instance"] = json!(m.instance_of_lcm.get(&text(n.get("sddcLcmId"))).cloned().unwrap_or_else(|| text(c.get("_instance"))));
+                n["_source"] = json!("Fleet Lifecycle");
+                n
+            }).collect::<Vec<_>>()
+        })
+        .collect();
+    let is_ip = |s: &str| s.parse::<std::net::IpAddr>().is_ok();
+    let split = |s: &str| -> (String, String) { if is_ip(s) { (String::new(), s.to_string()) } else { (s.to_string(), String::new()) } };
+    let nodes_of = |kind: &'static str| d.nodes.iter().filter(move |r| kind_of(r).eq_ignore_ascii_case(kind));
+    let or = |a: String, b: String| if a.is_empty() { b } else { a };
+    let mut rows: Vec<Value> = Vec::new();
+    // VCF Operations: analytics nodes and cloud proxies
+    let self_host = host_of(&ctx.server);
+    let clusters: Vec<&Value> = nodes_of("vC-Ops-Cluster").collect();
+    let cluster = if clusters.len() == 1 { resource_name_of(clusters[0]) } else { String::new() };
+    for (kind, ntype) in [("vC-Ops-Node", "Analytics node"), ("Cloud-Proxy", "Cloud proxy")] {
+        for r in nodes_of(kind) {
+            let (fq, ip) = split(&host_of(&ident(r, "NODEHOST")));
+            rows.push(json!({"_component": "VCF Operations", "_compFqdn": self_host, "name": resource_name_of(r), "_instance": "", "_domain": "", "_cluster": cluster, "nodeType": ntype,
+                "fqdn": fq, "ipAddress": ip, "version": prop(r, "build_number"), "size": num(&prop(r, "config|numOfvCpus")).map(|c| format!("{c:.0} vCPU")).unwrap_or_default(),
+                "status": collection_status(r), "_health": health_of(Some(r)), "_source": "VCF Operations (self monitoring)"}));
+        }
+    }
+    // NSX Manager nodes
+    for r in nodes_of("ManagementNode") {
+        let cu = ident(r, "MANAGEMENT_CLUSTER_UUID");
+        let vip = nodes_of("ManagementCluster").find(|c| !cu.is_empty() && ident(c, "MANAGEMENT_CLUSTER_UUID") == cu).map(|c| host_of(&ident(c, "NSXTHOST"))).unwrap_or_default();
+        let (inst, dom) = place_of(m, &vip);
+        let t = if prop(r, "HasVipAssigned").eq_ignore_ascii_case("true") { "Manager node, holds the VIP" } else { "Manager node" };
+        let st = prop(r, "ConnectivityStatus|ManagerConnectivityProperty");
+        rows.push(json!({"_component": "NSX Manager", "_compFqdn": vip, "name": resource_name_of(r), "_instance": inst, "_domain": dom, "_cluster": vip, "nodeType": t,
+            "fqdn": or(prop(r, "FQDN"), resource_name_of(r)), "ipAddress": or(prop(r, "ManagementIP"), ident(r, "ID")), "version": prop(r, "NSXTManagerNodeVersion"),
+            "size": pretty(&prop(r, "FormFactor")), "status": if st.is_empty() { collection_status(r) } else { pretty(&st) }, "_health": health_of(Some(r)), "_source": "VCF Operations (NSX adapter)"}));
+    }
+    // Avi Load Balancer controllers
+    for r in nodes_of("AviControllerNode") {
+        let ch = avi_host(r);
+        let cu = ident(r, "AVI_CLUSTER_UUID");
+        let cname = nodes_of("ControllerCluster").find(|c| !cu.is_empty() && ident(c, "AVI_CLUSTER_UUID") == cu).map(|c| or(prop(c, "Configuration|ClusterName"), resource_name_of(c))).unwrap_or_default();
+        let (inst, dom) = avi_place(d, m, &ch);
+        let role = match prop(r, "Configuration|NodeRole").to_uppercase().as_str() {
+            "CLUSTER_LEADER" => "Controller, leader",
+            "CLUSTER_FOLLOWER" => "Controller, follower",
+            _ => "Controller",
+        };
+        let name = or(prop(r, "Configuration|NodeName"), resource_name_of(r));
+        let (fq, ip) = split(&name);
+        let st = prop(r, "Status|NodeStatus");
+        rows.push(json!({"_component": "Avi Load Balancer", "_compFqdn": ch, "name": name, "_instance": inst, "_domain": dom, "_cluster": or(ch, cname), "nodeType": role,
+            "fqdn": fq, "ipAddress": or(prop(r, "Configuration|NodeIP"), or(ident(r, "AVI_NODE_IP"), ip)), "version": or(prop(r, "Configuration|AviNodeVersion"), ident(r, "AVI_NODE_VERSION")),
+            "size": "", "status": if st.is_empty() { collection_status(r) } else { pretty(&st) }, "_health": health_of(Some(r)), "_source": "VCF Operations (Avi adapter)"}));
+    }
+    // VCF Services Runtime nodes (Management Services adapter); a stale copy without a node UUID
+    // gives way to the real one
+    let mut vn: Vec<&Value> = inventory_of(d, "vmsp-platform-node").collect();
+    vn.sort_by_key(|r| (ident(r, "nodeUUID").is_empty(), resource_name_of(r)));
+    let mut seen = std::collections::HashSet::new();
+    for r in vn {
+        let name = resource_name_of(r);
+        let cl = host_of(&ident(r, "clusterIdentifier"));
+        if !seen.insert((cl.clone(), name.to_lowercase())) {
+            continue;
+        }
+        let inst = d
+            .monitored
+            .iter()
+            .find(|a| adapter_kind_of(a).eq_ignore_ascii_case("VMSP") && !cl.is_empty() && (host_of(&ident(a, "VMSP_API_HOST")) == cl || host_of(&text(a.pointer("/resourceKey/name"))) == cl))
+            .map(|a| adapter_instance(a, m))
+            .unwrap_or_default();
+        let ct = prop(r, "summary|clusterType");
+        let size = [num(&prop(r, "cpu|cpu_capacity")).map(|c| format!("{c:.0} vCPU")), num(&prop(r, "memory|mem_capacity")).map(|g| format!("{:.1} GiB memory", g / 1024.0))]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(", ");
+        rows.push(json!({"_component": "VCF Services Runtime", "_compFqdn": cl, "name": name, "_instance": inst, "_domain": "", "_cluster": cl,
+            "nodeType": if ct.is_empty() { "Node".to_string() } else { format!("{ct} cluster node") }, "fqdn": "", "ipAddress": "", "version": "", "size": size,
+            "status": collection_status(r), "_health": health_of(Some(r)), "_source": "VCF Operations (Management Services adapter)"}));
+    }
+    // what Fleet Lifecycle already listed stays as it listed it
+    let key = |v: &Value, k: &str| text(v.get(k)).to_lowercase();
+    for x in rows {
+        let dup = out.iter().any(|f| {
+            ["fqdn", "ipAddress", "name"].iter().any(|k| {
+                let a = key(&x, k);
+                !a.is_empty() && (key(f, "fqdn") == a || key(f, "ipAddress") == a || key(f, "name") == a)
+            })
+        });
+        if !dup {
             out.push(x);
         }
     }
@@ -1410,6 +1557,49 @@ mod tests {
         assert_eq!(a.rows.len(), 3);
         let h = sheet("vcfopsHealth");
         assert!((0..h.rows.len()).any(|r| cell(h, r, "Message").contains("No route to host")));
+
+        // component nodes VCF Operations knows (Fleet Lifecycle gave none)
+        d.monitored.push(json!({"id": "a-avi", "resourceKey": {"name": "avi01", "adapterKindKey": "AviAdapter", "resourceIdentifiers": [id("Avi_Hostname", "avi01.example.local"), id("NSXTHOST", "nsx01.example.local"), id("SDDCManager_Hostname", "sddc01.example.local")]}}));
+        d.nodes = vec![
+            res("vC-Ops-Cluster", "vCenter Operations Adapter", "VCF Operations Cluster-ops", vec![], vec![p("ClusterState", "ONLINE")], "a-ops", "n1"),
+            res("vC-Ops-Node", "vCenter Operations Adapter", "VCF Operations Node-ops", vec![id("NODEHOST", "ops.example.local")], vec![p("build_number", "9.1.1.0.7"), p("config|numOfvCpus", "8.0")], "a-ops", "n2"),
+            res("Cloud-Proxy", "vCenter Operations Adapter", "VCF Operations Cloud Proxy-cp1", vec![id("NODEHOST", "10.0.0.17")], vec![p("build_number", "9.1.1.0.8")], "a-ops", "n3"),
+            res("ManagementCluster", "NSXTAdapter", "Manager Cluster [nsx01.example.local]", vec![id("MANAGEMENT_CLUSTER_UUID", "MC1"), id("NSXTHOST", "nsx01.example.local")], vec![], "a-nsx", "n4"),
+            res("ManagementNode", "NSXTAdapter", "nsx01a.example.local", vec![id("ID", "10.0.0.11"), id("MANAGEMENT_CLUSTER_UUID", "MC1")], vec![p("FQDN", "nsx01a.example.local"), p("ManagementIP", "10.0.0.11"), p("NSXTManagerNodeVersion", "9.1.1.0.9"), p("FormFactor", "LARGE"), p("ConnectivityStatus|ManagerConnectivityProperty", "CONNECTED"), p("HasVipAssigned", "true")], "a-nsx", "n5"),
+            res("ControllerCluster", "AviAdapter", "avi01", vec![id("AVI_CLUSTER_UUID", "AC1"), id("Avi_Hostname", "avi01.example.local")], vec![p("Configuration|AviVersion", "32.1.3"), p("Status|ClusterState", "CLUSTER_UP_NO_HA")], "a-avi", "n6"),
+            res("AviControllerNode", "AviAdapter", "10.0.0.12", vec![id("AVI_CLUSTER_UUID", "AC1"), id("Avi_Hostname", "avi01.example.local"), id("AVI_NODE_IP", "10.0.0.12")], vec![p("Configuration|NodeRole", "CLUSTER_LEADER"), p("Status|NodeStatus", "CLUSTER_ACTIVE"), p("Configuration|AviNodeVersion", "32.1.3")], "a-avi", "n7"),
+        ];
+        d.inventory.push(res("ARIA_OPS_APP", "VMWARE_INFRA_HEALTH", "Operations-https://localhost/suite-api", vec![id("VROPS_HOST", "https://localhost/suite-api")], vec![], "a-ih", "n10"));
+        d.inventory.push(res("vmsp-platform-node", "VMSP", "vsp01-aaaa", vec![id("clusterIdentifier", "vsp01.example.local"), id("nodeUUID", "")], vec![], "a-vsp", "n8"));
+        d.inventory.push(res("vmsp-platform-node", "VMSP", "vsp01-aaaa", vec![id("clusterIdentifier", "vsp01.example.local"), id("nodeUUID", "42")], vec![p("cpu|cpu_capacity", "12.0"), p("memory|mem_capacity", "24576.0"), p("summary|clusterType", "Management")], "a-vsp", "n9"));
+        let b = build(&d, &ctx);
+        let n = b.iter().find(|s| s.name == "vcfopsComponentNode").unwrap();
+        for r in &n.rows {
+            assert_eq!(r.len(), n.headers.len());
+        }
+        assert_eq!(n.rows.len(), 5, "the stale runtime node copy gives way");
+        let nrow = |name: &str| (0..n.rows.len()).find(|&r| cell(n, r, "Node") == name).unwrap_or_else(|| panic!("{name}"));
+        let o = nrow("VCF Operations Node-ops");
+        assert_eq!((cell(n, o, "Component"), cell(n, o, "FQDN"), cell(n, o, "Version"), cell(n, o, "Size"), cell(n, o, "Cluster")), ("VCF Operations".into(), "ops.example.local".into(), "9.1.1.0.7".into(), "8 vCPU".into(), "VCF Operations Cluster-ops".into()));
+        let cp = nrow("VCF Operations Cloud Proxy-cp1");
+        assert_eq!((cell(n, cp, "Node type"), cell(n, cp, "FQDN"), cell(n, cp, "IP address")), ("Cloud proxy".into(), "".into(), "10.0.0.17".into()));
+        let x = nrow("nsx01a.example.local");
+        assert_eq!((cell(n, x, "Instance"), cell(n, x, "Domain"), cell(n, x, "Cluster"), cell(n, x, "Node type")), ("vcf01".into(), "m01".into(), "nsx01.example.local".into(), "Manager node, holds the VIP".into()));
+        assert_eq!((cell(n, x, "IP address"), cell(n, x, "Size"), cell(n, x, "Status"), cell(n, x, "Source")), ("10.0.0.11".into(), "Large".into(), "Connected".into(), "VCF Operations (NSX adapter)".into()));
+        let av = nrow("10.0.0.12");
+        assert_eq!((cell(n, av, "Component"), cell(n, av, "Instance"), cell(n, av, "Node type"), cell(n, av, "IP address"), cell(n, av, "Status")), ("Avi Load Balancer".into(), "vcf01".into(), "Controller, leader".into(), "10.0.0.12".into(), "Cluster active".into()));
+        let rt = nrow("vsp01-aaaa");
+        assert_eq!((cell(n, rt, "Instance"), cell(n, rt, "Node type"), cell(n, rt, "Size")), ("vcf01".into(), "Management cluster node".into(), "12 vCPU, 24.0 GiB memory".into()));
+        let c = b.iter().find(|s| s.name == "vcfopsComponent").unwrap();
+        let crow = |name: &str| (0..c.rows.len()).find(|&r| cell(c, r, "Component") == name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(cell(c, crow("NSX Manager"), "Nodes"), "1");
+        assert_eq!(cell(c, crow("vCenter"), "Nodes"), "", "unknown, not 0");
+        assert_eq!(cell(c, crow("VCF Operations"), "Nodes"), "2");
+        assert_eq!(cell(c, crow("VCF Services Runtime"), "Nodes"), "1");
+        let al = crow("Avi Load Balancer");
+        assert_eq!((cell(c, al, "Version"), cell(c, al, "Instance"), cell(c, al, "Domain"), cell(c, al, "Status"), cell(c, al, "Nodes")), ("32.1.3".into(), "vcf01".into(), "m01".into(), "Cluster up no ha".into(), "1".into()));
+        let s = b.iter().find(|s| s.name == "vcfopsSite").unwrap();
+        assert_eq!((cell(s, 0, "Fleet components"), cell(s, 0, "Component nodes")), ("2".into(), "5".into()));
     }
 
     #[test]
