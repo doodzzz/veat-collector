@@ -546,15 +546,15 @@ One row: the Cloud Director, its version, the API version, the collector version
 
 ## VCF Operations workbook (since 1.10.0)
 
-Generated from `veat-collector layout --source vcfops`. A VCF Operations collection (`--source vcfops`, VCF Operations 9.1 or later) writes `VEAT-Collector_vcfops_export_<VCF Operations>_YYYY-MM-DD_HH.MM.SS.xlsx` with these 18 sheets in this order (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet in `VEAT-Collector_vcfops_export_<VCF Operations>_YYYY-MM-DD_HH.MM.SS_csv/`). Formatting is the same as the vCenter workbook. Every sheet ends with `VCF Operations`, its address as typed in the list (with `:<port>` when not 443). Rows are sorted by their first three columns, except `vcfopsCertificate` and `vcfopsPassword` (soonest expiry first) and `vcfopsReleaseVersion` (Fleet Lifecycle's order). VEAT does not import this workbook yet.
+Generated from `veat-collector layout --source vcfops`. A VCF Operations collection (`--source vcfops`, VCF Operations 9.1 or later) writes `VEAT-Collector_vcfops_export_<VCF Operations>_YYYY-MM-DD_HH.MM.SS.xlsx` with these 19 sheets in this order (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet in `VEAT-Collector_vcfops_export_<VCF Operations>_YYYY-MM-DD_HH.MM.SS_csv/`). Formatting is the same as the vCenter workbook. Every sheet ends with `VCF Operations`, its address as typed in the list (with `:<port>` when not 443). Rows are sorted by their first three columns, except `vcfopsCertificate` and `vcfopsPassword` (soonest expiry first), `vcfopsReleaseVersion` (Fleet Lifecycle's order) and `vcfopsMgmtService` (fleet-level services first, then instance-level, then the rest). VEAT does not import this workbook yet.
 
-Dates are in the collector's time zone; days are whole days counted from the collection time. Fields that VCF Operations or Fleet Lifecycle does not report stay empty. Sheets that come from Fleet Lifecycle (`vcfopsComponent`, `vcfopsComponentNode`, `vcfopsMgmtService` components, `vcfopsReleaseVersion`, and the SDDC Lifecycle columns of `vcfopsInstance`) are empty when Fleet Lifecycle is not registered or does not answer; a warning says so.
+Dates are in the collector's time zone; days are whole days counted from the collection time. Fields that VCF Operations or Fleet Lifecycle does not report stay empty. Since 1.10.1 the instances, domains, components and management services come from VCF Operations' own inventory; Fleet Lifecycle adds its own columns and rows when it answers (`vcfopsComponentNode`, `vcfopsReleaseVersion` and the SDDC Lifecycle columns of `vcfopsInstance` depend on it). Each Fleet Lifecycle list is read on its own; failures are named in one warning and on `vcfopsSite`.
 
 ### vcfopsSite
 
-21 columns: `VCF Operations version` · `Node status` · `Fleet Lifecycle version` · `Fleet Lifecycle target version` · `Available target versions` · `Fleet Lifecycle up` · `Fleet Lifecycle address` · `VCF instances` · `Domains` · `Fleet components` · `Instance components` · `Management services` · `Certificates` · `Expired certificates` · `Certificates expiring within 30 days` · `Password accounts` · `Expired passwords` · `Passwords expiring within 14 days` · `Password policies` · `Roles of the account` · `VCF Operations`
+26 columns: `VCF Operations version` · `Node status` · `Fleet Lifecycle version` · `Fleet Lifecycle target version` · `Available target versions` · `Fleet Lifecycle up` · `Fleet Lifecycle address` · `Fleet Lifecycle errors` · `VCF integrations` · `Adapter instances` · `Adapter instances reporting a problem` · `VCF instances` · `Domains` · `Fleet components` · `Instance components` · `Management services` · `ESX hosts` · `Certificates` · `Expired certificates` · `Certificates expiring within 30 days` · `Password accounts` · `Expired passwords` · `Passwords expiring within 14 days` · `Password policies` · `Roles of the account` · `VCF Operations`
 
-One row: VCF Operations (version, node status, the roles of the account), Fleet Lifecycle (version, target version, versions it can move to, whether it is up, its address) and the number of VCF instances, domains, fleet and instance components, management services, certificates, password accounts and password policies, with how many certificates and passwords are expired or expiring. The two *expiring within* headers carry the windows of the run (`--cert-warn-days`, `--password-warn-days`).
+One row: VCF Operations (version, node status, the roles of the account), Fleet Lifecycle (version, target version, versions it can move to, whether it is up, its address, and the errors its reads answered with) and the number of VCF instances, domains, fleet and instance components, management services, ESX hosts, certificates, password accounts and password policies, with how many certificates and passwords are expired or expiring, how many VCF integrations and adapter instances there are and how many adapter instances report a problem. The two *expiring within* headers carry the windows of the run (`--cert-warn-days`, `--password-warn-days`).
 
 ### vcfopsNodeService
 
@@ -564,39 +564,39 @@ One row per VCF Operations service of the node (`/api/deployment/node/services/i
 
 ### vcfopsInstance
 
-22 columns: `Instance` · `Primary` · `SDDC group` · `SDDC group FQDN` · `SDDC Lifecycle` · `Management vCenter` · `VCF Services Runtime` · `Software depot` · `Status` · `Domains` · `Configured domains` · `Full backup` · `Incremental backup` · `Backup retention` · `Backup storage` · `VCF integration` · `Integration message` · `Last collected` · `Resources collected` · `SDDC group certificate expires` · `Software depot certificate expires` · `VCF Operations`
+27 columns: `Instance` · `SDDC Manager` · `SDDC Manager UUID` · `VCF version` · `Health` · `Management vCenter` · `Domains` · `Workload domains` · `VCF Services Runtime` · `VCF integration` · `Integration collection` · `Integration message` · `Last collected` · `Resources collected` · `Primary` · `SDDC group` · `SDDC group FQDN` · `SDDC Lifecycle` · `Software depot` · `Lifecycle status` · `Full backup` · `Incremental backup` · `Backup retention` · `Backup storage` · `SDDC group certificate expires` · `Software depot certificate expires` · `VCF Operations`
 
-One row per VCF instance, from Fleet Lifecycle's SDDC Lifecycle list, joined to the VCF integration in VCF Operations by the management vCenter. `Domains` counts the domains VCF Operations knows for the instance, `Configured domains` those it collects. Backup columns come from the SDDC Lifecycle's backup settings. `Last collected` is when the VCF integration last collected; certificate dates are the SDDC group and software depot certificates.
+One row per VCF instance, that is per SDDC Manager, joined from every source that knows it: the VCF integration (VCF Operations accepts the adapter instance at `/api/integrations/vcf/{id}`; its `VcfAdapterInstance` resource gives the VCF version), the VCF deployment Infrastructure Health monitors (health; else the SDDC Manager application's), the management domain's vCenter, the VCF Services Runtime clusters whose Management Services adapter names the SDDC Manager's UUID (with their cluster type), and Fleet Lifecycle's SDDC lifecycle service when it answers (primary, SDDC group, SDDC Lifecycle, depot, status, backup settings, SDDC group and depot certificate expiry). `Integration collection` is the VCF integration's collection status in VCF Operations.
 
 ### vcfopsDomain
 
-12 columns: `Instance` · `Domain` · `Type` · `Domain ID` · `vCenter` · `State in VCF Operations` · `Health` · `Certificates` · `Certificates expired or expiring` · `Password accounts` · `Passwords expired or expiring` · `VCF Operations`
+22 columns: `Instance` · `Domain` · `Type` · `Domain ID` · `vCenter` · `NSX Manager` · `vCenter version` · `NSX version` · `Principal storage` · `Management SSO domain` · `Clusters` · `ESX hosts` · `ESX versions` · `State in VCF` · `State in VCF Operations` · `Health` · `Collection status` · `Certificates` · `Certificates expired or expiring` · `Password accounts` · `Passwords expired or expiring` · `VCF Operations`
 
-One row per management or workload domain VCF Operations knows (configured, not configured or removed): its instance, vCenter, state and health, and the certificates and password accounts of that domain with how many are expired or expiring within the warning windows.
+One row per domain the VCF integration reports (`VCFDomain` resources): type, vCenter and NSX Manager (identifiers), their versions, principal storage, management SSO domain and the domain state in VCF (properties), the state VCF Operations gives it (`/api/integrations/vcf/{id}/domains`, joined by vCenter) and its health (Infrastructure Health `VCF_DOMAIN`, else the domain's own). Clusters, ESX hosts and ESX versions come from the hosts of that vCenter. Domains only the domains API knows (removed, not configured) follow. Certificates and password accounts are counted by domain ID (the SDDC Manager's and VCF Operations' own).
 
 ### vcfopsComponent
 
-18 columns: `Scope` · `Instance` · `Component` · `Version` · `Type` · `Deployment` · `Size` · `FQDN` · `Status` · `Nodes` · `vCenter` · `VCF Services Runtime` · `Runtime cluster type` · `Import status` · `Certificate expires` · `Certificate days left` · `Component ID` · `VCF Operations`
+22 columns: `Scope` · `Instance` · `Domain` · `Cluster` · `Component` · `Version` · `Type` · `Deployment` · `Size` · `FQDN` · `Status` · `Health` · `Nodes` · `vCenter` · `VCF Services Runtime` · `Runtime cluster type` · `Import status` · `Certificate expires` · `Certificate days left` · `Component ID` · `Source` · `VCF Operations`
 
-One row per deployed component of the fleet (scope `FLEET`) and of each instance (scope `INSTANCE`), as Fleet Lifecycle lists them with every component included: version, type, deployment (`OVA` or the VCF Services Runtime), size, FQDN, status (from `/v1/components/status`), number of nodes, vCenter, runtime cluster and import status. Certificate columns are the component's certificate, when Fleet Lifecycle reports it.
+One row per deployed component. Fleet Lifecycle's list first (scope `FLEET` or `INSTANCE`, version, type, `OVA` or VCF Services Runtime deployment, size, status, nodes, vCenter, runtime cluster, import status, certificate), then what VCF Operations knows that Fleet Lifecycle did not list: the management services registered in VCF Operations (version and certificate), the applications Infrastructure Health monitors (SDDC Manager, vCenter, NSX Manager, vSAN, VCF Operations, logs, networks, automation; version from `APPLICATION|VERSION`, NSX also from its adapter, and health) and the ESX hosts of the vCenter adapters (version, cluster, connection, maintenance and power state, health). `Instance` and `Domain` are found by address (SDDC Manager, a domain's vCenter or NSX Manager, a VCF Services Runtime cluster); `Source` says where the row comes from.
 
 ### vcfopsComponentNode
 
 10 columns: `Component` · `Node` · `Instance` · `Node type` · `FQDN` · `IP address` · `Version` · `Size` · `Status` · `VCF Operations`
 
-One row per node of each component: node type, FQDN, IP address, version, size and status.
+One row per node of each Fleet Lifecycle component: node type, FQDN, IP address, version, size and status.
 
 ### vcfopsMgmtService
 
-14 columns: `Scope` · `Instance` · `Service` · `Version` · `Type` · `Status` · `FQDN` · `VCF Services Runtime` · `Registered in VCF Operations` · `Endpoint` · `Certificate subject` · `Certificate expires` · `Certificate days left` · `VCF Operations`
+19 columns: `Scope` · `Instance` · `Service` · `Version` · `Type` · `VCF Services Runtime` · `Cluster type` · `Health` · `Collection status` · `Status` · `Parts` · `FQDN` · `Registered in VCF Operations` · `Endpoint` · `Certificate subject` · `Certificate expires` · `Certificate days left` · `Source` · `VCF Operations`
 
-One row per management service. Fleet-level services (such as Fleet Lifecycle, Salt RaaS, Log Management, License Server and Software Depot) and instance-level services (such as SDDC Lifecycle, Salt Master, Identity Broker, Real-time Metrics and Telemetry) run on the VCF Services Runtime; each is matched to the endpoint registered in VCF Operations (`/api/integrations/services`) by address, otherwise by type when only one service of that type is unmatched. Registered services that match no component follow, with `Registered in VCF Operations` = true. Certificate columns are the endpoint's certificate.
+One row per management service the VCF Management Services adapter sees on a VCF Services Runtime cluster (Fleet Lifecycle, Software Depot, Salt RaaS and Log Management at fleet level; SDDC Lifecycle, Salt Master, Identity Broker, Telemetry, Real-time Metrics and the runtime itself at instance level): the cluster and its type, health and collection status in VCF Operations, the parts it is made of (its child resources: services and databases), the version and endpoint VCF Operations has registered for it (by type, on the same cluster when several) and Fleet Lifecycle's status and version when it answers. The runtime's certificate comes from the cluster's properties, the others from the registered endpoint. Fleet Lifecycle components on the runtime the adapter did not show, and registered services that run elsewhere (VCF Automation, logs and networks appliances, runtime identity services), follow.
 
 ### vcfopsReleaseVersion
 
 6 columns: `VCF release` · `Component` · `Type` · `Lifecycle by` · `Versions` · `VCF Operations`
 
-One row per VCF release and component that Fleet Lifecycle knows (`/v1/release-versions`), in Fleet Lifecycle's order: component type, who manages its lifecycle and the versions of that release.
+One row per VCF release and component that Fleet Lifecycle knows (`/v1/release-versions`), in Fleet Lifecycle's order: component type, who manages its lifecycle and the versions of that release. Empty when Fleet Lifecycle does not answer.
 
 ### vcfopsCertificate
 
@@ -608,13 +608,13 @@ One row per certificate managed by the fleet (`/api/fleet-management/certificate
 
 14 columns: `Type` · `Server URL` · `Template` · `Authentication` · `Client certificate CN` · `Client certificate expires` · `Client certificate thumbprint` · `Common name` · `Organization` · `Organization unit` · `Locality` · `State` · `Country` · `VCF Operations`
 
-One row per certificate authority configured for the fleet (Microsoft CA or OpenSSL CA): server URL, template, authentication type, client certificate (common name, expiry, thumbprint) and subject fields. Secrets, private keys and account user names are never written.
+One row per configured certificate authority for the fleet (Microsoft CA or OpenSSL CA): server URL, template, authentication type, client certificate (common name, expiry, thumbprint) and subject fields. Secrets, private keys and account user names are never written.
 
 ### vcfopsPassword
 
 17 columns: `Appliance` · `Appliance FQDN` · `Instance` · `Domain` · `User` · `Account type` · `Credential type` · `Alias` · `Managed by` · `Cluster account` · `Status` · `Last changed` · `Password age (days)` · `Expires` · `Days to expire` · `Expiry state` · `VCF Operations`
 
-One row per password account managed by the fleet (`/api/fleet-management/password-management/accounts/query`), sorted by days to expire (soonest first), then appliance and user. `Password age (days)` counts from the last change; `Expiry state` is `Expired` (past, or the account's status says so), `Expiring` (within `--password-warn-days`) or `OK`. The passwords themselves are never requested or written.
+One row per password account managed by the fleet (`/api/fleet-management/password-management/accounts/query`), sorted by days to expire (soonest first), then appliance and user. `Password age (days)` counts from the last change; `Expiry state` is `Expired` (past, or the account's status says so), `Expiring` (within `--password-warn-days`), `OK`, or `No expiry date` (VCF Operations gives none). The passwords themselves are never requested or written.
 
 ### vcfopsPasswordPolicy
 
@@ -634,17 +634,23 @@ One row per component group (fleet, management or instance level) and the policy
 
 One row per component of a component group: resource, type, compliance, whether it is clustered, and its current and desired password constraints.
 
+### vcfopsAdapterInstance
+
+13 columns: `Adapter type` · `Name` · `Target` · `Instance` · `Collector` · `Last collected` · `Minutes since collection` · `Resources collected` · `Metrics collected` · `Message` · `Adapter kind` · `ID` · `VCF Operations`
+
+One row per adapter instance in VCF Operations (`/api/adapters`): adapter type, name, the address it collects from (its host, URL, server or endpoint identifier), the VCF instance (by the SDDC Manager it names, or the vCenter, NSX Manager or SDDC Manager it collects from), collector, last collection and minutes since, resources and metrics collected, and the message it reports (an adapter that cannot reach its target says so here).
+
 ### vcfopsInventory
 
-11 columns: `Resource kind` · `Name` · `Health` · `Health score` · `State` · `Collection status` · `VCF integration` · `Identifiers` · `Adapter kind` · `Created` · `VCF Operations`
+11 columns: `Resource kind` · `Name` · `Health` · `Health score` · `State` · `Collection status` · `Adapter instance` · `Identifiers` · `Adapter kind` · `Created` · `VCF Operations`
 
-One row per resource of the VCF integration in VCF Operations (`/api/resources/query` for its adapter kind): kind, name, health and health score, state, collection status, the VCF integration it belongs to, and its identifiers (identifiers that hold a password are left out).
+One row per resource of the VCF related adapters in VCF Operations (VMware Cloud Foundation, Infrastructure Health, Infrastructure Management, VCF Management Services, Real-time Metrics, Configuration Management): kind, name, health and health score, state, collection status, the adapter instance it comes from, and its identifiers (identifiers that hold a password are left out).
 
 ### vcfopsProperty
 
 5 columns: `Resource kind` · `Resource` · `Property` · `Value` · `VCF Operations`
 
-One row per property of those resources (`/api/resources/properties`), sorted by kind, resource and property. Properties named like a password, secret or token are left out.
+One row per property of those resources (`/api/resources/properties`), sorted by kind, resource and property. Properties that are or hold a password, secret or token (by the last part of their name) are left out; properties that only mention one, such as days until a password expires, are kept.
 
 ### vcfopsHealth
 

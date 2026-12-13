@@ -263,14 +263,23 @@ pub fn explain(e: &reqwest::Error, host: &str, port: u16) -> String {
         .replace("vCenter restart", "restart")
 }
 
+/// The message of an error answer: VCF Operations `{message}`, Fleet Lifecycle
+/// `{message: {defaultMessage}, detail}` (the detail often names the cause).
 fn err_message(bytes: &[u8]) -> String {
-    serde_json::from_slice::<Value>(bytes)
-        .ok()
-        .and_then(|v| {
-            v.get("message")
-                .and_then(|m| m.as_str().map(String::from).or_else(|| m.get("defaultMessage").and_then(|d| d.as_str()).map(String::from)))
-        })
-        .unwrap_or_default()
+    let Ok(v) = serde_json::from_slice::<Value>(bytes) else { return String::new() };
+    let msg = v.get("message").and_then(|m| m.as_str().map(String::from).or_else(|| m.get("defaultMessage").and_then(|d| d.as_str()).map(String::from))).unwrap_or_default();
+    let detail = v.get("detail").and_then(|d| d.as_str()).unwrap_or("").trim().to_string();
+    match (msg.is_empty(), detail.is_empty()) {
+        (_, true) => msg,
+        (true, false) => detail,
+        (false, false) if detail.contains(msg.trim_end_matches('.')) => detail,
+        (false, false) => format!("{msg} ({detail})"),
+    }
+}
+
+#[cfg(test)]
+pub fn err_message_for_test(b: &[u8]) -> String {
+    err_message(b)
 }
 
 /// A management service (Fleet Lifecycle) reached with the exchanged JWT.
@@ -341,13 +350,26 @@ impl Service {
     }
 
     /// Every page of a Fleet Lifecycle list (1-based `pageNumber`, `pageMetadata.totalPages`).
-    pub async fn list(&self, ops: &Ops, what: &str, path: &str, key: &str) -> Option<Vec<Value>> {
+    /// Err = the error of a failed read; a list the account may not read is reported as denied.
+    pub async fn list(&self, ops: &Ops, what: &str, path: &str, key: &str) -> Result<Vec<Value>, String> {
         let mut out = Vec::new();
         let sep = if path.contains('?') { '&' } else { '?' };
         for page in 1..=10_000usize {
             let p = format!("{path}{sep}pageNumber={page}&pageSize={FLEET_PAGE}");
-            let Some(v) = ops.keep(what, &format!("Fleet Lifecycle {p}"), self.get(&p).await) else {
-                return if page == 1 { None } else { Some(out) };
+            let v = match self.get(&p).await {
+                Got::Ok(v) => v,
+                Got::Missing => {
+                    ops.log.debug(format!("{what}: not available (Fleet Lifecycle {p})"));
+                    return Ok(out);
+                }
+                Got::Denied(_) => {
+                    ops.denied(&format!("Fleet Lifecycle {what}"));
+                    return Ok(out);
+                }
+                Got::Failed(e) => {
+                    ops.log.debug(format!("{what}: {e} (Fleet Lifecycle {p})"));
+                    return Err(e);
+                }
             };
             let items = v.get(key).and_then(|x| x.as_array()).cloned().unwrap_or_default();
             let n = items.len();
@@ -357,7 +379,7 @@ impl Service {
                 break;
             }
         }
-        Some(out)
+        Ok(out)
     }
 }
 

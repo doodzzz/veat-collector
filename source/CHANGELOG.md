@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.10.1 (2026-12-13)
+
+VCF Operations source, matched to a real VCF Operations 9.1.1.
+
+- **VCF integrations are found by asking VCF Operations.** 1.10.0 guessed the adapter type
+  and could pick the Infrastructure Management adapters, which VCF Operations refuses as VCF
+  integrations ("Only VCF integration account operation is allowed"): no domains, and wrong
+  instances. The collector now asks `GET /api/integrations/vcf/{id}` for each instance of the
+  VMware Cloud Foundation adapter (each adapter instance when that type is not there) and
+  keeps the ones VCF Operations accepts.
+- **The fleet comes from VCF Operations' own inventory, so it is filled when Fleet Lifecycle
+  does not answer.** Read now: every adapter instance, the resources and properties of the VCF
+  integration, Infrastructure Health, Infrastructure Management, VCF Management Services,
+  Real-time Metrics and Configuration Management adapters, the parts of each management
+  service, and the ESX hosts of the vCenter adapters (ten properties each).
+  - `vcfopsInstance`: one row per SDDC Manager, with the VCF version, health, management
+    vCenter, domains, workload domains and the VCF Services Runtime clusters (and their type).
+  - `vcfopsDomain`: from the VCF integration's domains: type, vCenter and NSX Manager with
+    their versions, principal storage, management SSO domain, clusters, ESX hosts and their
+    versions, state in VCF and in VCF Operations, health, collection status.
+  - `vcfopsComponent`: also the registered management services (with versions and
+    certificates), the applications Infrastructure Health monitors (SDDC Manager, vCenter,
+    NSX, vSAN, VCF Operations and its components, with versions and health) and every ESX
+    host (version, cluster, state); new columns Domain, Cluster, Health and Source.
+  - `vcfopsMgmtService`: the management services on each VCF Services Runtime cluster
+    (Fleet Lifecycle, Software Depot, Salt RaaS, Log Management, SDDC Lifecycle, Salt Master,
+    Identity Broker, Telemetry, Real-time Metrics, the runtime itself) with scope, instance,
+    cluster and cluster type, health, collection status, their parts, version, registered
+    endpoint and certificate (the runtime's own certificate from the cluster).
+  - New sheet **`vcfopsAdapterInstance`**: what VCF Operations monitors and whether each
+    adapter collects (target, instance, last collection, resources, metrics, message). The
+    workbook has 19 sheets.
+- **Fleet Lifecycle: one failing call no longer stops the rest.** Each list is read on its
+  own; one warning names what failed and the cause Fleet Lifecycle gives (its `detail`), and
+  `vcfopsSite` shows it under *Fleet Lifecycle errors*.
+- `vcfopsHealth`: adapter instances that report a problem (for example "No route to host"),
+  components red, orange or yellow in VCF Operations, ESX hosts not connected, in
+  maintenance mode, red or orange.
+- Certificates VCF Operations hands over as PEM folded onto one line are now read (subject
+  and expiry of the registered services, and trusting the Fleet Lifecycle chain).
+- A password account with expiry date 0 shows *No expiry date* (not 1970); properties that
+  only mention a password, such as days until a password expires, are kept (values of
+  password, secret and token properties are still never written).
+- An unconfigured certificate authority no longer gives an empty row; endpoints whose base
+  path has no leading slash are shown correctly.
+
 ## 1.10.0 (2026-12-13)
 
 VCF Operations as a third data source.

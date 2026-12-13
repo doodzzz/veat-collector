@@ -155,61 +155,277 @@ fn expiry_state(ctx: &Ctx, ms: Option<i64>, warn: u32) -> &'static str {
 struct Map {
     /// sddcLcmId -> instance name
     instance_of_lcm: HashMap<String, String>,
-    /// domainId -> (instance, domain name)
+    /// domain id (the SDDC Manager's, and the VCF integration's) -> (instance, domain name)
     domain: HashMap<String, (String, String)>,
     /// adapter instance id -> name
     adapter: HashMap<String, String>,
     /// one row per instance
     instances: Vec<Value>,
+    /// one row per domain
+    domains: Vec<Value>,
 }
 
-/// Inventory resource that carries `id` in its identifiers.
-fn resource_with<'d>(d: &'d Data, id: &str) -> Option<&'d Value> {
-    if id.is_empty() {
-        return None;
+/// Value of a resource identifier (`resourceKey.resourceIdentifiers`), by name.
+pub fn ident(r: &Value, name: &str) -> String {
+    r.pointer("/resourceKey/resourceIdentifiers")
+        .and_then(|x| x.as_array())
+        .and_then(|ids| ids.iter().find(|i| text(i.pointer("/identifierType/name")).eq_ignore_ascii_case(name)))
+        .map(|i| text(i.get("value")))
+        .unwrap_or_default()
+}
+
+/// Resource kind and adapter kind of an inventory resource or adapter instance.
+pub fn kind_of(r: &Value) -> String {
+    text(r.pointer("/resourceKey/resourceKindKey"))
+}
+pub fn adapter_kind_of(r: &Value) -> String {
+    text(r.pointer("/resourceKey/adapterKindKey"))
+}
+
+/// A property of an inventory resource (`_props`), by name.
+pub fn prop(r: &Value, name: &str) -> String {
+    r.get("_props").and_then(|x| x.as_array()).and_then(|ps| ps.iter().find(|p| text(p.get("name")).eq_ignore_ascii_case(name))).map(|p| text(p.get("value"))).unwrap_or_default()
+}
+
+/// Collection status of a resource ("DATA_RECEIVING" -> "Data receiving").
+fn collection_status(r: &Value) -> String {
+    let s = r.pointer("/resourceStatusStates/0/resourceStatus").map(|x| text(Some(x))).unwrap_or_default();
+    let s = s.replace('_', " ").to_lowercase();
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+fn health_of(r: Option<&Value>) -> String {
+    r.map(|r| text(r.get("resourceHealth"))).unwrap_or_default()
+}
+
+fn inventory_of<'d>(d: &'d Data, kind: &str) -> impl Iterator<Item = &'d Value> + 'd {
+    let k = kind.to_string();
+    d.inventory.iter().filter(move |r| kind_of(r).eq_ignore_ascii_case(&k))
+}
+
+/// SDDC Manager of a VCF integration (adapter instance or its integration answer).
+fn sddc_of_integration(a: &Value) -> String {
+    let h = ident(a, "SDDCManager_Hostname");
+    if !h.is_empty() {
+        return h.to_lowercase();
     }
-    d.inventory.iter().find(|r| r.pointer("/resourceKey/resourceIdentifiers").and_then(|x| x.as_array()).is_some_and(|ids| ids.iter().any(|i| text(i.get("value")) == id)))
+    a.pointer("/_integration/resourceIdentifiers")
+        .and_then(|x| x.as_array())
+        .and_then(|ids| ids.iter().find(|i| text(i.get("name")).eq_ignore_ascii_case("SDDCManager_Hostname")))
+        .map(|i| text(i.get("value")).to_lowercase())
+        .unwrap_or_default()
+}
+
+/// Management vCenter of each SDDC Manager, from the VCF integration's domains.
+fn mgmt_vc_of(d: &Data) -> HashMap<String, String> {
+    let mut m = HashMap::new();
+    for r in inventory_of(d, "VCFDomain") {
+        if ident(r, "Type").eq_ignore_ascii_case("MANAGEMENT") {
+            m.insert(ident(r, "SDDCManager_Hostname").to_lowercase(), host_of(&ident(r, "VcUrl")));
+        }
+    }
+    m
+}
+
+/// SDDC Manager each SDDC lifecycle service belongs to (by its management vCenter), else its own FQDN.
+fn lcm_key(d: &Data, l: &Value, mgmt: &HashMap<String, String>) -> String {
+    let vc = text(l.pointer("/vcenter/fqdn")).to_lowercase();
+    if let Some((sddc, _)) = mgmt.iter().find(|(_, v)| !vc.is_empty() && **v == vc) {
+        return sddc.clone();
+    }
+    // a VCF integration whose domains name that vCenter
+    if let Some(dm) = d.domains.iter().find(|x| !vc.is_empty() && host_of(&text(x.get("vcUrl"))) == vc)
+        && let Some(a) = d.adapters.iter().find(|a| text(a.get("id")) == text(dm.get("integration")))
+    {
+        let s = sddc_of_integration(a);
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    text(l.get("fqdn")).to_lowercase()
+}
+
+/// One key per VCF instance (its SDDC Manager), from every source that knows instances.
+pub fn instance_keys(d: &Data) -> Vec<String> {
+    let mgmt = mgmt_vc_of(d);
+    let mut keys = std::collections::BTreeSet::new();
+    for a in &d.adapters {
+        let s = sddc_of_integration(a);
+        keys.insert(if s.is_empty() { text(a.pointer("/resourceKey/name")).to_lowercase() } else { s });
+    }
+    for r in inventory_of(d, "VCF_DEPLOYMENT") {
+        let u = ident(r, "VCF_DEPLOYMENT_URL");
+        let u = if u.is_empty() { text(r.pointer("/resourceKey/name")) } else { u };
+        keys.insert(host_of(&u));
+    }
+    for l in &d.sddc_lcms {
+        keys.insert(lcm_key(d, l, &mgmt));
+    }
+    keys.retain(|k| !k.is_empty());
+    keys.into_iter().collect()
+}
+
+/// Infrastructure Health applications: resource kind -> component.
+const APPS: &[(&str, &str)] = &[
+    ("SDDC_MANAGER_APP", "SDDC Manager"),
+    ("VC_APP", "vCenter"),
+    ("NSX_T_APP", "NSX Manager"),
+    ("VSAN_APP", "vSAN"),
+    ("ARIA_OPS_APP", "VCF Operations"),
+    ("ARIA_LOGS_APP", "VCF Operations for logs"),
+    ("ARIA_NETWORKS_APP", "VCF Operations for networks"),
+    ("ARIA_AUTO_APP", "VCF Automation"),
+    ("ARIA_LIFECYCLE_APP", "VCF Operations fleet management"),
+    ("VIDM_APP", "Workspace ONE Access"),
+    ("SRM_APP", "VCF Protection and Recovery"),
+    ("VRO_APP", "VCF Automation Orchestrator"),
+];
+
+/// Registered service type -> (component, scope).
+fn service_component(t: &str) -> Option<(&'static str, &'static str)> {
+    Some(match t {
+        "VCF_FLEET_LCM" => ("Fleet Lifecycle", "Fleet"),
+        "VCF_FDS" => ("Software Depot", "Fleet"),
+        "VCF_SALT_RAAS" => ("Salt RaaS", "Fleet"),
+        "VCF_OPS_LI" => ("VCF Operations for logs", "Fleet"),
+        "VCF_OPS_NI" => ("VCF Operations for networks", "Fleet"),
+        "VCFA" => ("VCF Automation", "Fleet"),
+        "VCF_VODAP" => ("Real-time Metrics", "Instance"),
+        "VCF_VSP" => ("VCF Services Runtime", "Instance"),
+        "VCF_VSP_IS" => ("VCF Services Runtime identity service", "Instance"),
+        _ => return None,
+    })
+}
+
+/// The address an Infrastructure Health application names (first *_URL, *_HOST or *_SERVER identifier).
+fn app_host(r: &Value) -> String {
+    r.pointer("/resourceKey/resourceIdentifiers")
+        .and_then(|x| x.as_array())
+        .and_then(|ids| {
+            ids.iter().find(|i| {
+                let n = text(i.pointer("/identifierType/name")).to_uppercase();
+                (n.ends_with("_URL") || n.ends_with("_HOST") || n.ends_with("_SERVER")) && !text(i.get("value")).is_empty()
+            })
+        })
+        .map(|i| host_of(&text(i.get("value"))))
+        .unwrap_or_default()
+}
+
+/// A version among a resource's properties: the usual names first, then any property whose
+/// last part is "version".
+pub fn version_prop(r: &Value) -> String {
+    for n in ["APPLICATION|VERSION", "summary|version_4d", "summary|version", "summary|productVersion", "config|version", "version", "Version", "summary|build", "about|version"] {
+        let v = prop(r, n);
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    r.get("_props")
+        .and_then(|x| x.as_array())
+        .and_then(|ps| {
+            ps.iter().find(|p| {
+                let n = text(p.get("name")).to_lowercase();
+                let last = n.rsplit('|').next().unwrap_or("");
+                (last == "version" || last == "productversion" || last == "fullversion") && !text(p.get("value")).is_empty()
+            })
+        })
+        .map(|p| text(p.get("value")))
+        .unwrap_or_default()
+}
+
+fn domain_type(t: &str) -> &str {
+    match t.to_uppercase().as_str() {
+        "MANAGEMENT" => "Management",
+        "VI" | "WORKLOAD" | "VI_DOMAIN" => "Workload",
+        _ => t,
+    }
 }
 
 fn build_map(d: &Data) -> Map {
-    let adapter: HashMap<String, String> = d.adapters.iter().map(|a| (text(a.get("id")), text(a.pointer("/resourceKey/name")))).collect();
-    // management vCenter host -> adapter id (an integration's domains name their vCenters)
-    let mut adapter_of_vc: HashMap<String, String> = HashMap::new();
-    for dm in &d.domains {
-        adapter_of_vc.entry(host_of(&text(dm.get("vcUrl")))).or_insert_with(|| text(dm.get("integration")));
-    }
+    let adapter: HashMap<String, String> = d.monitored.iter().chain(d.adapters.iter()).map(|a| (text(a.get("id")), text(a.pointer("/resourceKey/name")))).collect();
+    let mgmt = mgmt_vc_of(d);
     let mut instances = Vec::new();
-    let mut used = std::collections::HashSet::new();
     let mut instance_of_lcm = HashMap::new();
-    for l in &d.sddc_lcms {
-        let vc = text(l.pointer("/vcenter/fqdn")).to_lowercase();
-        let aid = adapter_of_vc.get(&vc).cloned().unwrap_or_default();
-        let a = d.adapters.iter().find(|a| text(a.get("id")) == aid);
-        if !aid.is_empty() {
-            used.insert(aid.clone());
+    let mut name_of: HashMap<String, String> = HashMap::new();
+    for k in instance_keys(d) {
+        let a = d.adapters.iter().find(|a| sddc_of_integration(a) == k || (sddc_of_integration(a).is_empty() && text(a.pointer("/resourceKey/name")).eq_ignore_ascii_case(&k)));
+        let ai = a.and_then(|a| inventory_of(d, "VcfAdapterInstance").find(|r| ident(r, "SDDCManager_Hostname").eq_ignore_ascii_case(&k) || text(r.pointer("/resourceKey/name")) == text(a.pointer("/resourceKey/name"))));
+        let dep = inventory_of(d, "VCF_DEPLOYMENT").find(|r| host_of(&ident(r, "VCF_DEPLOYMENT_URL")) == k || host_of(&text(r.pointer("/resourceKey/name"))) == k);
+        let sddc_app = inventory_of(d, "SDDC_MANAGER_APP").find(|r| host_of(&ident(r, "SDDC_MANAGER_APP_URL")) == k);
+        let lcm = d.sddc_lcms.iter().find(|l| lcm_key(d, l, &mgmt) == k);
+        let uuid = a.map(|a| ident(a, "SDDCManager_uuid")).filter(|s| !s.is_empty()).or_else(|| ai.map(|r| ident(r, "SDDCManager_uuid"))).unwrap_or_default();
+        // VCF Services Runtime clusters of this instance (Management Services adapter instances)
+        let runtimes: Vec<String> = d
+            .monitored
+            .iter()
+            .filter(|m| adapter_kind_of(m).eq_ignore_ascii_case("VMSP") && !uuid.is_empty() && ident(m, "VCF_UUID").eq_ignore_ascii_case(&uuid))
+            .map(|m| {
+                let h = first(m, &["resourceKey.name"]);
+                let t = ident(m, "CLUSTER_TYPE");
+                if t.is_empty() { h } else { format!("{h} ({})", t.to_lowercase()) }
+            })
+            .collect();
+        let name = lcm.map(|l| first(l, &["sddcGroupName"])).filter(|s| !s.is_empty()).or_else(|| a.map(|a| text(a.pointer("/resourceKey/name")))).unwrap_or_else(|| k.clone());
+        let vc = mgmt.get(&k).cloned().or_else(|| lcm.map(|l| text(l.pointer("/vcenter/fqdn")).to_lowercase())).unwrap_or_default();
+        if let Some(l) = lcm {
+            instance_of_lcm.insert(text(l.get("id")), name.clone());
         }
-        let name = first(l, &["sddcGroupName"]);
-        let name = if !name.is_empty() { name } else if let Some(a) = a { text(a.pointer("/resourceKey/name")) } else { text(l.get("fqdn")) };
-        instance_of_lcm.insert(text(l.get("id")), name.clone());
-        instances.push(json!({"name": name, "lcm": l, "adapter": a, "mgmtVc": vc}));
+        name_of.insert(k.clone(), name.clone());
+        let sddc_version = sddc_app.map(version_prop).unwrap_or_default();
+        instances.push(json!({"name": name, "sddc": k, "uuid": uuid, "sddcVersion": sddc_version, "lcm": lcm, "adapter": a, "adapterRes": ai, "deployment": dep, "sddcApp": sddc_app, "mgmtVc": vc, "runtimes": runtimes.join(", ")}));
     }
-    for a in &d.adapters {
-        let id = text(a.get("id"));
-        if used.contains(&id) {
+    // Domains: as the VCF integration reports them (VCFDomain resources), with the state VCF
+    // Operations gives them and their health; then domains only one of those sources knows.
+    let mut domains = Vec::new();
+    let mut domain = HashMap::new();
+    let mut used_api = std::collections::HashSet::new();
+    for r in inventory_of(d, "VCFDomain") {
+        let sddc = ident(r, "SDDCManager_Hostname").to_lowercase();
+        let id = ident(r, "VcfDomainId");
+        let vc = host_of(&ident(r, "VcUrl"));
+        let api = d.domains.iter().enumerate().find(|(_, x)| !vc.is_empty() && host_of(&text(x.get("vcUrl"))) == vc && d.adapters.iter().any(|a| text(a.get("id")) == text(x.get("integration")) && (sddc_of_integration(a) == sddc || sddc.is_empty())));
+        if let Some((i, _)) = api {
+            used_api.insert(i);
+        }
+        let ih = inventory_of(d, "VCF_DOMAIN").find(|x| !id.is_empty() && ident(x, "VCF_DOMAIN_ID") == id);
+        let inst = name_of.get(&sddc).cloned().unwrap_or_else(|| sddc.clone());
+        let name = text(r.pointer("/resourceKey/name"));
+        let api_id = api.map(|(_, x)| text(x.get("domainId"))).unwrap_or_default();
+        for i in [&id, &api_id] {
+            if !i.is_empty() {
+                domain.insert(i.clone(), (inst.clone(), name.clone()));
+            }
+        }
+        let t = ident(r, "Type");
+        let t = if t.is_empty() { prop(r, "configuration|DomainType") } else { t };
+        domains.push(json!({"instance": inst, "name": name, "id": id, "ids": [id, api_id], "type": domain_type(&t), "vc": vc, "nsx": host_of(&ident(r, "NsxUrl")),
+            "state": api.map(|(_, x)| text(x.get("state"))).unwrap_or_default(), "health": health_of(ih.or(Some(r))), "collection": collection_status(r),
+            "vcfState": prop(r, "configuration|DomainState"), "vcVersion": prop(r, "configuration|VCVersion"), "nsxVersion": prop(r, "configuration|NSXVersion"),
+            "datastore": prop(r, "configuration|PrimaryDatastoreType"), "sso": prop(r, "configuration|IsManagementSsoDomain")}));
+    }
+    for (i, x) in d.domains.iter().enumerate() {
+        if used_api.contains(&i) {
             continue;
         }
-        let vc = d.domains.iter().filter(|dm| text(dm.get("integration")) == id).map(|dm| host_of(&text(dm.get("vcUrl")))).next().unwrap_or_default();
-        instances.push(json!({"name": text(a.pointer("/resourceKey/name")), "lcm": null, "adapter": a, "mgmtVc": vc}));
+        let a = d.adapters.iter().find(|a| text(a.get("id")) == text(x.get("integration")));
+        let sddc = a.map(sddc_of_integration).unwrap_or_default();
+        let inst = name_of.get(&sddc).cloned().unwrap_or_else(|| text(x.get("integrationName")));
+        let id = text(x.get("domainId"));
+        let vc = host_of(&text(x.get("vcUrl")));
+        domain.insert(id.clone(), (inst.clone(), String::new()));
+        domains.push(json!({"instance": inst, "name": "", "id": id, "ids": [id], "type": if !vc.is_empty() && mgmt.get(&sddc) == Some(&vc) { "Management" } else { "" }, "vc": vc, "nsx": "",
+            "state": text(x.get("state")), "health": "", "collection": ""}));
     }
-    let mut domain = HashMap::new();
-    for dm in &d.domains {
-        let aid = text(dm.get("integration"));
-        let inst = instances.iter().find(|i| text(at(i, "adapter.id")) == aid).map(|i| text(i.get("name"))).unwrap_or_else(|| text(dm.get("integrationName")));
-        let id = text(dm.get("domainId"));
-        let name = resource_with(d, &id).map(|r| text(r.pointer("/resourceKey/name"))).unwrap_or_default();
-        domain.insert(id, (inst, name));
+    if domains.is_empty() {
+        for r in inventory_of(d, "VCF_DOMAIN") {
+            let id = ident(r, "VCF_DOMAIN_ID");
+            let name = text(r.pointer("/resourceKey/name"));
+            domain.insert(id.clone(), (String::new(), name.clone()));
+            domains.push(json!({"instance": "", "name": name, "id": id, "ids": [id], "type": "", "vc": "", "nsx": "", "state": "", "health": health_of(Some(r)), "collection": collection_status(r)}));
+        }
     }
-    Map { instance_of_lcm, domain, adapter, instances }
+    Map { instance_of_lcm, domain, adapter, instances, domains }
 }
 
 /// Sheet names and headers (`layout --source vcfops`).
@@ -245,15 +461,21 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
     let pw_days = |p: &Value| ctx.days_to(ms_of(p, "expiryDate"));
     let Expiry { certs_expired: n_expired_certs, certs_expiring: n_expiring_certs, pw_expired: n_expired_pw, pw_expiring: n_expiring_pw } = expiry(d, ctx);
 
+    let comps: Vec<Value> = d.components.iter().map(|c| { let mut c = c.clone(); c["_instance"] = json!(m.instance_of_lcm.get(&text(c.get("sddcLcmId"))).cloned().unwrap_or_default()); c["_name"] = json!(component_name(&c)); c["_source"] = json!("Fleet Lifecycle"); c }).collect();
+    let svc_rows = mgmt_services(d, &m, &comps);
+
     // ---------------- VCF Operations and the fleet
     let site = json!({
         "version": ctx.version, "node": text(d.node_status.get("status")), "roles": text(d.session.get("roles")),
         "fleet": first(&d.fleet, &["system.currentVersion", "version"]), "target": text(at(&d.fleet, "system.targetVersion")),
         "available": text(at(&d.fleet, "system.availableTargetVersions")), "up": at(&d.fleet, "health.up"), "fleetAddr": text(d.fleet.get("address")),
+        "fleetErrors": d.fleet_errors.iter().map(|(w, e)| format!("{w}: {e}")).collect::<Vec<_>>().join("; "),
+        "integrations": d.adapters.len(), "adapters": d.monitored.len(),
+        "adapterProblems": d.monitored.iter().filter(|a| !text(a.get("messageFromAdapterInstance")).is_empty()).count(),
         "instances": m.instances.len(), "domains": d.domains.len(),
         "fleetComponents": d.components.iter().filter(|c| text(c.get("scope")) == "FLEET").count(),
         "instanceComponents": d.components.iter().filter(|c| text(c.get("scope")) == "INSTANCE").count(),
-        "services": d.services.len(), "certs": d.certificates.len(), "certsExpired": n_expired_certs, "certsExpiring": n_expiring_certs,
+        "services": svc_rows.len(), "hosts": d.hosts.len(), "certs": d.certificates.len(), "certsExpired": n_expired_certs, "certsExpiring": n_expiring_certs,
         "pw": d.passwords.len(), "pwExpired": n_expired_pw, "pwExpiring": n_expiring_pw, "policies": d.policies.len(),
     });
     out.push(sheet("vcfopsSite", &[site], ctx, |r, v| {
@@ -264,11 +486,16 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
         r.s("Available target versions", v, "available");
         r.b("Fleet Lifecycle up", v, "up");
         r.s("Fleet Lifecycle address", v, "fleetAddr");
+        r.s("Fleet Lifecycle errors", v, "fleetErrors");
+        r.i("VCF integrations", v, "integrations");
+        r.i("Adapter instances", v, "adapters");
+        r.i("Adapter instances reporting a problem", v, "adapterProblems");
         r.i("VCF instances", v, "instances");
         r.i("Domains", v, "domains");
         r.i("Fleet components", v, "fleetComponents");
         r.i("Instance components", v, "instanceComponents");
         r.i("Management services", v, "services");
+        r.i("ESX hosts", v, "hosts");
         r.i("Certificates", v, "certs");
         r.i("Expired certificates", v, "certsExpired");
         r.n(&format!("Certificates expiring within {} days", ctx.cert_warn_days), if v.is_null() { None } else { int(v.get("certsExpiring")) });
@@ -291,19 +518,29 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
     out.push(sheet("vcfopsInstance", &m.instances, ctx, |r, v| {
         let l = v.get("lcm").unwrap_or(&Value::Null);
         let a = v.get("adapter").unwrap_or(&Value::Null);
-        let aid = text(a.get("id"));
-        let doms: Vec<&Value> = d.domains.iter().filter(|x| !aid.is_empty() && text(x.get("integration")) == aid).collect();
+        let ar = v.get("adapterRes").unwrap_or(&Value::Null);
+        let inst = text(v.get("name"));
+        let doms: Vec<&Value> = m.domains.iter().filter(|x| !inst.is_empty() && text(x.get("instance")) == inst).collect();
         r.s("Instance", v, "name");
+        r.s("SDDC Manager", v, "sddc");
+        r.s("SDDC Manager UUID", v, "uuid");
+        r.t("VCF version", { let x = prop(ar, "configuration|VCF_Version"); if x.is_empty() { text(at(v, "sddcVersion")) } else { x } });
+        r.t("Health", { let h = text(at(v, "deployment.resourceHealth")); if h.is_empty() { text(at(v, "sddcApp.resourceHealth")) } else { h } });
+        r.s("Management vCenter", v, "mgmtVc");
+        r.n("Domains", if v.is_null() { None } else { Some(doms.len() as i64) });
+        r.n("Workload domains", if v.is_null() { None } else { Some(doms.iter().filter(|x| text(x.get("type")) == "Workload").count() as i64) });
+        r.s("VCF Services Runtime", v, "runtimes");
+        r.s("VCF integration", a, "resourceKey.name");
+        r.t("Integration collection", collection_status(ar));
+        r.s("Integration message", a, "messageFromAdapterInstance");
+        r.ms("Last collected", a, "lastCollected");
+        r.i("Resources collected", a, "numberOfResourcesCollected");
         r.t("Primary", yes_no(boolean(l.get("isPrimary"))));
         r.s("SDDC group", l, "sddcGroupName");
         r.s("SDDC group FQDN", l, "sddcGroupFqdn");
         r.s("SDDC Lifecycle", l, "fqdn");
-        r.s("Management vCenter", v, "mgmtVc");
-        r.t("VCF Services Runtime", crate::jsheet::join(l, "vspClusters", |c| format!("{} ({})", text(c.get("fqdn")), text(c.get("type")).to_lowercase())));
         r.s("Software depot", l, "fleetDepot.fqdn");
-        r.s("Status", l, "status");
-        r.n("Domains", if v.is_null() { None } else { Some(doms.len() as i64) });
-        r.n("Configured domains", if v.is_null() { None } else { Some(doms.iter().filter(|x| text(x.get("state")) == "Configured").count() as i64) });
+        r.s("Lifecycle status", l, "status");
         let full = |l: &Value| {
             if boolean(at(l, "backupConfig.fullSchedule.enabled")) != Some(true) {
                 return if at(l, "backupConfig").is_some() { "Off".to_string() } else { String::new() };
@@ -326,31 +563,28 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
             }
         });
         r.s("Backup storage", l, "backupConfig.storage");
-        r.s("VCF integration", a, "resourceKey.name");
-        r.s("Integration message", a, "messageFromAdapterInstance");
-        r.ms("Last collected", a, "lastCollected");
-        r.i("Resources collected", a, "numberOfResourcesCollected");
         r.ms("SDDC group certificate expires", l, "_groupCertExpiry");
         r.ms("Software depot certificate expires", l, "_depotCertExpiry");
     }));
-    let doms: Vec<Value> = d
+    let doms: Vec<Value> = m
         .domains
         .iter()
         .map(|x| {
-            let id = text(x.get("domainId"));
-            let (inst, name) = m.domain.get(&id).cloned().unwrap_or_default();
-            let mgmt = m.instances.iter().find(|i| text(i.get("name")) == inst).map(|i| text(i.get("mgmtVc"))).unwrap_or_default();
-            let vc = host_of(&text(x.get("vcUrl")));
-            let res = resource_with(d, &id);
-            let certs: Vec<&Value> = d.certificates.iter().filter(|c| text(c.get("domainId")) == id && !id.is_empty()).collect();
-            let pws: Vec<&Value> = d.passwords.iter().filter(|p| text(p.get("vcfDomainId")) == id && !id.is_empty()).collect();
-            json!({
-                "instance": inst, "id": id, "name": name, "vc": vc, "state": text(x.get("state")),
-                "type": if vc.is_empty() { "" } else if vc == mgmt { "Management" } else { "Workload" },
-                "health": res.map(|r| text(r.get("resourceHealth"))).unwrap_or_default(),
-                "certs": certs.len(), "certsBad": certs.iter().filter(|c| cert_days(c).is_some_and(|x| x <= ctx.cert_warn_days as i64)).count(),
-                "pws": pws.len(), "pwsBad": pws.iter().filter(|p| pw_days(p).is_some_and(|x| x <= ctx.password_warn_days as i64) || text(p.get("status")) == "EXPIRED").count(),
-            })
+            let ids: Vec<String> = crate::jsheet::arr(x, "ids").iter().map(|i| text(Some(i))).filter(|i| !i.is_empty()).collect();
+            let certs: Vec<&Value> = d.certificates.iter().filter(|c| ids.contains(&text(c.get("domainId")))).collect();
+            let pws: Vec<&Value> = d.passwords.iter().filter(|p| ids.contains(&text(p.get("vcfDomainId")))).collect();
+            let mut x = x.clone();
+            x["certs"] = json!(certs.len());
+            x["certsBad"] = json!(certs.iter().filter(|c| cert_days(c).is_some_and(|y| y <= ctx.cert_warn_days as i64)).count());
+            let vc = text(x.get("vc"));
+            let hs: Vec<&Value> = d.hosts.iter().filter(|h| !vc.is_empty() && host_of(&prop(h, "summary|parentVcenter")) == vc).collect();
+            let set = |f: &dyn Fn(&Value) -> String| hs.iter().map(|h| f(h)).filter(|x| !x.is_empty()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", ");
+            x["hosts"] = json!(hs.len());
+            x["clusters"] = json!(set(&|h| prop(h, "summary|parentCluster")));
+            x["esxVersions"] = json!(set(&|h| { let v = prop(h, "summary|version_4d"); if v.is_empty() { prop(h, "summary|version") } else { v } }));
+            x["pws"] = json!(pws.len());
+            x["pwsBad"] = json!(pws.iter().filter(|p| pw_days(p).is_some_and(|y| y <= ctx.password_warn_days as i64) || text(p.get("status")) == "EXPIRED").count());
+            x
         })
         .collect();
     out.push(sheet("vcfopsDomain", &doms, ctx, |r, v| {
@@ -359,8 +593,18 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
         r.s("Type", v, "type");
         r.s("Domain ID", v, "id");
         r.s("vCenter", v, "vc");
+        r.s("NSX Manager", v, "nsx");
+        r.s("vCenter version", v, "vcVersion");
+        r.s("NSX version", v, "nsxVersion");
+        r.s("Principal storage", v, "datastore");
+        r.t("Management SSO domain", match text(v.get("sso")).to_lowercase().as_str() { "true" => "Yes", "false" => "No", _ => "" });
+        r.s("Clusters", v, "clusters");
+        r.n("ESX hosts", if v.is_null() { None } else { int(v.get("hosts")) });
+        r.s("ESX versions", v, "esxVersions");
+        r.s("State in VCF", v, "vcfState");
         r.s("State in VCF Operations", v, "state");
         r.s("Health", v, "health");
+        r.s("Collection status", v, "collection");
         r.i("Certificates", v, "certs");
         r.i("Certificates expired or expiring", v, "certsBad");
         r.i("Password accounts", v, "pws");
@@ -368,17 +612,20 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
     }));
 
     // ---------------- deployed components, management services, versions
-    let comps: Vec<Value> = d.components.iter().map(|c| { let mut c = c.clone(); c["_instance"] = json!(m.instance_of_lcm.get(&text(c.get("sddcLcmId"))).cloned().unwrap_or_default()); c["_name"] = json!(component_name(&c)); c }).collect();
-    out.push(sheet("vcfopsComponent", &comps, ctx, |r, v| {
+    let all_comps = ops_components(d, &m, &comps, ctx);
+    out.push(sheet("vcfopsComponent", &all_comps, ctx, |r, v| {
         r.t("Scope", scope_name(&text(v.get("scope"))));
         r.s("Instance", v, "_instance");
+        r.s("Domain", v, "_domain");
+        r.s("Cluster", v, "_cluster");
         r.s("Component", v, "_name");
         r.s("Version", v, "version");
         r.s("Type", v, "componentType");
         r.t("Deployment", deployment_name(&text(v.get("deploymentType"))));
         r.s("Size", v, "size");
-        r.s("FQDN", v, "fqdn");
+        r.t("FQDN", { let f = text(v.get("fqdn")); if text(v.get("componentType")) == "HostSystem" { ctx.host(&f) } else { f } });
         r.s("Status", v, "_status");
+        r.s("Health", v, "_health");
         r.n("Nodes", if v.is_null() { None } else { Some(crate::jsheet::arr(v, "nodes").len() as i64) });
         r.s("vCenter", v, "vcenter.fqdn");
         r.s("VCF Services Runtime", v, "vspCluster.fqdn");
@@ -387,6 +634,7 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
         r.ms("Certificate expires", v, "_certExpiry");
         r.n("Certificate days left", ctx.days_to(ms_of(v, "_certExpiry")));
         r.s("Component ID", v, "id");
+        r.s("Source", v, "_source");
     }));
     let nodes: Vec<Value> = comps
         .iter()
@@ -410,54 +658,25 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
         r.s("Size", v, "size");
         r.s("Status", v, "status");
     }));
-    // Management services: what runs on the VCF Services Runtime, with the endpoint VCF
-    // Operations knows for it; then registered services that matched no component.
-    let mut used = std::collections::HashSet::new();
-    let mut svc_rows = Vec::new();
-    for c in comps.iter().filter(|c| text(c.get("deploymentType")) == "VSP" || text(c.get("componentType")) == "VSP") {
-        let fq = text(c.get("fqdn")).to_lowercase();
-        let ct = text(c.get("componentType")).to_lowercase().replace('_', "");
-        // The registered endpoint: same address; else the only unused service of that type.
-        let by_addr = d.services.iter().enumerate().find(|(_, s)| !fq.is_empty() && text(s.get("address")).to_lowercase() == fq);
-        let reg = by_addr.or_else(|| {
-            let same: Vec<(usize, &Value)> = d
-                .services
-                .iter()
-                .enumerate()
-                .filter(|(i, s)| !used.contains(i) && !ct.is_empty() && text(s.get("type")).to_lowercase().replace(['_', '-'], "") == ct)
-                .filter(|(_, s)| !comps.iter().any(|c| !text(c.get("fqdn")).is_empty() && text(c.get("fqdn")).eq_ignore_ascii_case(&text(s.get("address")))))
-                .collect();
-            if same.len() == 1 { Some(same[0]) } else { None }
-        });
-        if let Some((i, _)) = reg {
-            used.insert(i);
-        }
-        let s = reg.map(|x| x.1.clone()).unwrap_or(Value::Null);
-        svc_rows.push(json!({"scope": scope_name(&text(c.get("scope"))), "instance": c["_instance"], "service": c["_name"], "version": text(c.get("version")), "type": text(c.get("componentType")),
-            "status": text(c.get("_status")), "fqdn": text(c.get("fqdn")), "runtime": text(at(c, "vspCluster.fqdn")), "registered": if reg.is_some() { "Yes" } else { "No" },
-            "endpoint": endpoint(&s), "certSubject": text(s.get("_certSubject")), "certExpiry": s.get("_certExpiry").cloned().unwrap_or(Value::Null)}));
-    }
-    for (i, s) in d.services.iter().enumerate() {
-        if used.contains(&i) {
-            continue;
-        }
-        svc_rows.push(json!({"scope": "", "instance": "", "service": first(s, &["name", "key"]), "version": text(s.get("version")), "type": text(s.get("type")),
-            "status": "", "fqdn": text(s.get("address")), "runtime": "", "registered": "Yes", "endpoint": endpoint(s), "certSubject": text(s.get("_certSubject")), "certExpiry": s.get("_certExpiry").cloned().unwrap_or(Value::Null)}));
-    }
-    out.push(sheet("vcfopsMgmtService", &svc_rows, ctx, |r, v| {
+    out.push(sheet_ordered("vcfopsMgmtService", &svc_rows, ctx, |r, v| {
         r.s("Scope", v, "scope");
         r.s("Instance", v, "instance");
         r.s("Service", v, "service");
         r.s("Version", v, "version");
         r.s("Type", v, "type");
-        r.s("Status", v, "status");
-        r.s("FQDN", v, "fqdn");
         r.s("VCF Services Runtime", v, "runtime");
+        r.s("Cluster type", v, "clusterType");
+        r.s("Health", v, "health");
+        r.s("Collection status", v, "collection");
+        r.s("Status", v, "status");
+        r.s("Parts", v, "parts");
+        r.s("FQDN", v, "fqdn");
         r.s("Registered in VCF Operations", v, "registered");
         r.s("Endpoint", v, "endpoint");
         r.s("Certificate subject", v, "certSubject");
         r.ms("Certificate expires", v, "certExpiry");
         r.n("Certificate days left", ctx.days_to(ms_of(v, "certExpiry")));
+        r.s("Source", v, "source");
     }));
     let rel: Vec<Value> = d
         .releases
@@ -542,7 +761,16 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
         r.n("Password age (days)", ms_of(v, "lastPasswordUpdateTimestamp").map(|x| ((ctx.now_ms - x) / DAY_MS).max(0)));
         r.ms("Expires", v, "expiryDate");
         r.n("Days to expire", pw_days(v));
-        r.t("Expiry state", { let st = text(v.get("status")); if st == "EXPIRED" { "Expired" } else { expiry_state(ctx, ms_of(v, "expiryDate"), ctx.password_warn_days) } });
+        r.t("Expiry state", {
+            let st = text(v.get("status"));
+            if st == "EXPIRED" {
+                "Expired"
+            } else if v.is_null() || ms_of(v, "expiryDate").is_some() {
+                expiry_state(ctx, ms_of(v, "expiryDate"), ctx.password_warn_days)
+            } else {
+                "No expiry date"
+            }
+        });
     }));
     out.push(sheet("vcfopsPasswordPolicy", &d.policies, ctx, |r, v| {
         r.s("Policy", v, "name");
@@ -585,7 +813,22 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
         r.s("Desired constraints", v, "snapshot.desired");
     }));
 
-    // ---------------- inventory of the VCF integration
+    // ---------------- what VCF Operations monitors (adapter instances) and its VCF inventory
+    out.push(sheet("vcfopsAdapterInstance", &d.monitored, ctx, |r, v| {
+        let k = adapter_kind_of(v);
+        r.t("Adapter type", d.kinds.get(&k).cloned().filter(|n| !n.is_empty()).unwrap_or_else(|| k.clone()));
+        r.s("Name", v, "resourceKey.name");
+        r.t("Target", adapter_target(v));
+        r.t("Instance", adapter_instance(v, &m));
+        r.s("Collector", v, "collectorId");
+        r.ms("Last collected", v, "lastCollected");
+        r.n("Minutes since collection", ms_of(v, "lastCollected").map(|x| ((ctx.now_ms - x) / 60_000).max(0)));
+        r.i("Resources collected", v, "numberOfResourcesCollected");
+        r.i("Metrics collected", v, "numberOfMetricsCollected");
+        r.s("Message", v, "messageFromAdapterInstance");
+        r.s("Adapter kind", v, "resourceKey.adapterKindKey");
+        r.s("ID", v, "id");
+    }));
     let is_host = |r: &Value| { let k = text(r.pointer("/resourceKey/resourceKindKey")).to_lowercase(); k.contains("host") && !k.contains("vcenter") && !k.contains("cluster") };
     out.push(sheet("vcfopsInventory", &d.inventory, ctx, |r, v| {
         let name = text(v.pointer("/resourceKey/name"));
@@ -595,7 +838,7 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
         r.f("Health score", crate::jsheet::num(v.get("resourceHealthValue")));
         r.t("State", crate::jsheet::join(v, "resourceStatusStates", |s| text(s.get("resourceState"))));
         r.t("Collection status", crate::jsheet::join(v, "resourceStatusStates", |s| text(s.get("resourceStatus"))));
-        r.t("VCF integration", crate::jsheet::join(v, "resourceStatusStates", |s| m.adapter.get(&text(s.get("adapterInstanceId"))).cloned().unwrap_or_default()));
+        r.t("Adapter instance", crate::jsheet::join(v, "resourceStatusStates", |s| m.adapter.get(&text(s.get("adapterInstanceId"))).cloned().unwrap_or_default()));
         r.t("Identifiers", {
             let s = crate::jsheet::join(v, "resourceKey.resourceIdentifiers", |i| { let val = text(i.get("value")); if val.is_empty() { String::new() } else { format!("{}={val}", text(i.pointer("/identifierType/name"))) } });
             if is_host(v) { ctx.esx_text(&s, &name) } else { s }
@@ -624,7 +867,7 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
     }));
 
     // ---------------- health and metadata
-    let h = health(d, &m, &comps, ctx);
+    let h = health(d, &m, &all_comps, ctx);
     out.push(sheet("vcfopsHealth", &h, ctx, |r, v| {
         r.s("Name", v, "name");
         r.s("Kind", v, "kind");
@@ -657,7 +900,237 @@ fn endpoint(s: &Value) -> String {
     }
     let port = text(s.get("port"));
     let bp = text(s.get("basePath"));
-    format!("{addr}{}{bp}", if port.is_empty() || port == "443" { String::new() } else { format!(":{port}") })
+    let bp = bp.trim_matches('/');
+    format!("{addr}{}{}", if port.is_empty() || port == "443" { String::new() } else { format!(":{port}") }, if bp.is_empty() { String::new() } else { format!("/{bp}") })
+}
+
+/// Management Services adapter resource kind -> (service, scope, registered service type, Fleet
+/// Lifecycle component type).
+fn vmsp_service(kind: &str) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
+    Some(match kind {
+        "vcf-fleet-lcm" => ("Fleet Lifecycle", "Fleet", "VCF_FLEET_LCM", "VCF_FLEET_LCM"),
+        "vcf-fleet-depot" => ("Software Depot", "Fleet", "VCF_FDS", "VCF_FLEET_DEPOT"),
+        "salt-raas" => ("Salt RaaS", "Fleet", "VCF_SALT_RAAS", "SALT_RAAS"),
+        "ops-logs" => ("Log Management", "Fleet", "", "OPS_LOGS"),
+        "vcf-sddc-lcm" => ("SDDC Lifecycle", "Instance", "VCF_SDDC_LCM", "VCF_SDDC_LCM"),
+        "salt" => ("Salt Master", "Instance", "", "SALT"),
+        "vidb" => ("VCF Identity Broker", "Instance", "VIDB", "VIDB"),
+        "telemetry-acceptor" => ("Telemetry", "Instance", "", "TELEMETRY_ACCEPTOR"),
+        "vcf-obs-data-platform" => ("Real-time Metrics", "Instance", "VCF_VODAP", "VCFMS_METRICS_STORE"),
+        "vsp" => ("VCF Services Runtime", "Instance", "VCF_VSP", "VSP"),
+        _ => return None,
+    })
+}
+
+/// "Sat Jun 17 01:29:43 GMT+03:00 2028" (a Java date) -> epoch ms.
+fn java_date_ms(s: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_str(s.trim(), "%a %b %d %H:%M:%S GMT%:z %Y").ok().map(|d| d.timestamp_millis())
+}
+
+/// Management services: what the Management Services adapter sees on each VCF Services Runtime
+/// cluster (with the version and endpoint VCF Operations has registered for it and Fleet
+/// Lifecycle's view when it answered), then registered services and Fleet Lifecycle runtime
+/// components that matched none of them.
+fn mgmt_services(d: &Data, m: &Map, comps: &[Value]) -> Vec<Value> {
+    let mut used_reg = std::collections::HashSet::new();
+    let mut used_comp = std::collections::HashSet::new();
+    let mut rows = Vec::new();
+    let mut apps: Vec<&Value> = d.inventory.iter().filter(|r| adapter_kind_of(r).eq_ignore_ascii_case("VMSP") && vmsp_service(&kind_of(r)).is_some()).collect();
+    apps.sort_by_key(|r| (vmsp_service(&kind_of(r)).map(|x| x.1 != "Fleet").unwrap_or(true), vmsp_service(&kind_of(r)).map(|x| x.0).unwrap_or(""), resource_name_of(r)));
+    for r in apps {
+        let (name, scope, reg_type, fleet_type) = vmsp_service(&kind_of(r)).unwrap_or_default();
+        let aid = text(r.pointer("/resourceStatusStates/0/adapterInstanceId"));
+        let adapter = d.monitored.iter().find(|a| text(a.get("id")) == aid);
+        let cluster_name = adapter.map(|a| { let h = host_of(&ident(a, "VMSP_API_HOST")); if h.is_empty() { host_of(&text(a.pointer("/resourceKey/name"))) } else { h } }).unwrap_or_default();
+        let cluster = inventory_of(d, "VMSP_CLUSTER").find(|c| host_of(&text(c.pointer("/resourceKey/name"))) == cluster_name);
+        let inst = adapter.map(|a| adapter_instance(a, m)).unwrap_or_default();
+        // registered endpoint: same type, on this cluster when several
+        let regs: Vec<(usize, &Value)> = d.services.iter().enumerate().filter(|(i, s)| !reg_type.is_empty() && !used_reg.contains(i) && text(s.get("type")) == reg_type).collect();
+        let reg = regs.iter().find(|(_, s)| host_of(&text(s.get("address"))) == cluster_name).or(if regs.len() == 1 { regs.first() } else { None }).copied();
+        if let Some((i, _)) = reg {
+            used_reg.insert(i);
+        }
+        let fl: Vec<(usize, &Value)> = comps.iter().enumerate().filter(|(i, c)| !used_comp.contains(i) && text(c.get("componentType")) == fleet_type).collect();
+        let fc = fl.iter().find(|(_, c)| host_of(&text(at(c, "vspCluster.fqdn"))) == cluster_name).or(if fl.len() == 1 { fl.first() } else { None }).copied();
+        if let Some((i, _)) = fc {
+            used_comp.insert(i);
+        }
+        let s = reg.map(|x| x.1.clone()).unwrap_or(Value::Null);
+        let c = fc.map(|x| x.1.clone()).unwrap_or(Value::Null);
+        let parts: Vec<String> = d.vmsp_children.get(&text(r.get("identifier"))).map(|k| k.iter().map(resource_name_of).collect()).unwrap_or_default();
+        // the runtime's own certificate (cluster properties) for the runtime row
+        let (cert_subject, cert_exp) = if kind_of(r) == "vsp" {
+            (cluster.map(|c| prop(c, "CertificateSummaryPropGroup:Primary|IssuerDn")).map(|x| if x.is_empty() { x } else { format!("issued by {x}") }).unwrap_or_default(), cluster.and_then(|c| java_date_ms(&prop(c, "CertificateSummaryPropGroup:Primary|EndDate"))).map(|x| json!(x)).unwrap_or(Value::Null))
+        } else {
+            (text(s.get("_certSubject")), s.get("_certExpiry").cloned().unwrap_or(Value::Null))
+        };
+        let version = [text(c.get("version")), text(s.get("version"))].into_iter().find(|x| !x.is_empty()).unwrap_or_default();
+        let fqdn = [text(c.get("fqdn")), host_of(&text(s.get("address")))].into_iter().find(|x| !x.is_empty()).unwrap_or_default();
+        rows.push(json!({"scope": scope, "instance": if scope == "Fleet" { String::new() } else { inst }, "service": name, "version": version, "type": kind_of(r),
+            "runtime": cluster_name, "clusterType": prop(r, "summary|clusterType"), "health": text(r.get("resourceHealth")), "collection": collection_status(r),
+            "status": text(c.get("_status")), "parts": parts.join(", "), "fqdn": fqdn,
+            "registered": if reg.is_some() { "Yes" } else { "No" }, "endpoint": endpoint(&s), "certSubject": cert_subject, "certExpiry": cert_exp, "source": "VCF Operations (Management Services)"}));
+    }
+    // Fleet Lifecycle components on the runtime that the Management Services adapter did not show
+    for (i, c) in comps.iter().enumerate() {
+        if used_comp.contains(&i) || !(text(c.get("deploymentType")) == "VSP" || text(c.get("componentType")) == "VSP") {
+            continue;
+        }
+        let fq = text(c.get("fqdn")).to_lowercase();
+        let reg = d.services.iter().enumerate().find(|(j, s)| !used_reg.contains(j) && !fq.is_empty() && host_of(&text(s.get("address"))) == fq);
+        if let Some((j, _)) = reg {
+            used_reg.insert(j);
+        }
+        let s = reg.map(|x| x.1.clone()).unwrap_or(Value::Null);
+        rows.push(json!({"scope": scope_name(&text(c.get("scope"))), "instance": c["_instance"], "service": c["_name"], "version": text(c.get("version")), "type": text(c.get("componentType")),
+            "runtime": text(at(c, "vspCluster.fqdn")), "clusterType": text(at(c, "vspCluster.type")), "health": "", "collection": "", "status": text(c.get("_status")), "parts": "", "fqdn": text(c.get("fqdn")),
+            "registered": if reg.is_some() { "Yes" } else { "No" }, "endpoint": endpoint(&s), "certSubject": text(s.get("_certSubject")), "certExpiry": s.get("_certExpiry").cloned().unwrap_or(Value::Null), "source": "Fleet Lifecycle"}));
+    }
+    // registered services that matched nothing above
+    for (i, s) in d.services.iter().enumerate() {
+        if used_reg.contains(&i) {
+            continue;
+        }
+        let (name, scope) = service_component(&text(s.get("type"))).map(|(n, sc)| (n.to_string(), sc)).unwrap_or_else(|| (first(s, &["name", "key"]), ""));
+        // a service whose address is a VCF Services Runtime cluster runs there
+        let addr = host_of(&text(s.get("address")));
+        let rt = d.monitored.iter().find(|a| adapter_kind_of(a).eq_ignore_ascii_case("VMSP") && !addr.is_empty() && (host_of(&ident(a, "VMSP_API_HOST")) == addr || host_of(&text(a.pointer("/resourceKey/name"))) == addr));
+        let (inst, runtime, ctype) = match rt {
+            Some(a) => (if scope == "Fleet" { String::new() } else { adapter_instance(a, m) }, addr.clone(), inventory_of(d, "VMSP_CLUSTER").find(|c| host_of(&text(c.pointer("/resourceKey/name"))) == addr).map(|c| prop(c, "summary|clusterType")).unwrap_or_default()),
+            None => (String::new(), String::new(), String::new()),
+        };
+        rows.push(json!({"scope": scope, "instance": inst, "service": name, "version": text(s.get("version")), "type": text(s.get("type")), "runtime": runtime, "clusterType": ctype, "health": "", "collection": "",
+            "status": "", "parts": "", "fqdn": host_of(&text(s.get("address"))), "registered": "Yes", "endpoint": endpoint(s), "certSubject": text(s.get("_certSubject")),
+            "certExpiry": s.get("_certExpiry").cloned().unwrap_or(Value::Null), "source": "VCF Operations (registered service)"}));
+    }
+    rows
+}
+
+fn resource_name_of(r: &Value) -> String {
+    text(r.pointer("/resourceKey/name"))
+}
+
+/// Deployed components: Fleet Lifecycle's list, then what VCF Operations knows that Fleet
+/// Lifecycle did not list: the applications Infrastructure Health monitors (SDDC Manager,
+/// vCenter, NSX, vSAN, the VCF Operations components) and the management services registered in
+/// VCF Operations, merged when they are the same component on the same address.
+fn ops_components(d: &Data, m: &Map, fleet: &[Value], ctx: &Ctx) -> Vec<Value> {
+    let mut out: Vec<Value> = fleet.to_vec();
+    let have = |out: &Vec<Value>, name: &str, fq: &str| out.iter().any(|c| !fq.is_empty() && text(c.get("fqdn")).eq_ignore_ascii_case(fq) && text(c.get("_name")).eq_ignore_ascii_case(name));
+    let self_host = host_of(&ctx.server);
+    // instance and domain of an address: SDDC Manager, a domain's vCenter or NSX Manager
+    let place = |fq: &str| -> (String, String) {
+        if let Some(i) = m.instances.iter().find(|i| !fq.is_empty() && text(i.get("sddc")) == fq) {
+            return (text(i.get("name")), String::new());
+        }
+        if let Some(x) = m.domains.iter().find(|x| !fq.is_empty() && (text(x.get("vc")) == fq || text(x.get("nsx")) == fq)) {
+            return (text(x.get("instance")), text(x.get("name")));
+        }
+        (String::new(), String::new())
+    };
+    // instance of a VCF Services Runtime / Real-time Metrics address (by the SDDC Manager UUID its adapter names)
+    let instance_by_uuid = |uuid: &str| m.instances.iter().find(|i| !uuid.is_empty() && text(i.get("uuid")).eq_ignore_ascii_case(uuid)).map(|i| text(i.get("name"))).unwrap_or_default();
+    let instance_of_service = |fq: &str| -> String {
+        for a in &d.monitored {
+            let k = adapter_kind_of(a);
+            let host = host_of(&first(a, &["resourceKey.name"]));
+            let (h2, uuid) = match k.as_str() {
+                "VMSP" => (host_of(&ident(a, "VMSP_API_HOST")), ident(a, "VCF_UUID")),
+                "VCF_OBS_DATA_PLATFORM" => (host_of(&ident(a, "VODAP_VMSP_BASE_URL")), ident(a, "SDDC_MANAGER_UUID")),
+                _ => continue,
+            };
+            if !fq.is_empty() && (h2 == fq || host == fq) {
+                return instance_by_uuid(&uuid);
+            }
+        }
+        String::new()
+    };
+    let mut rows: Vec<Value> = Vec::new();
+    // registered services (they carry versions)
+    for sv in &d.services {
+        let t = text(sv.get("type"));
+        let (name, scope) = service_component(&t).map(|(n, s)| (n.to_string(), s)).unwrap_or_else(|| (first(sv, &["name", "key"]), ""));
+        let fq = host_of(&text(sv.get("address")));
+        let inst = if scope == "Instance" { instance_of_service(&fq) } else { String::new() };
+        rows.push(json!({"scope": if scope == "Fleet" { "FLEET" } else if scope == "Instance" { "INSTANCE" } else { "" }, "_instance": inst, "_domain": "", "_name": name, "version": text(sv.get("version")),
+            "componentType": t, "fqdn": fq, "_health": "", "_status": "", "_certExpiry": sv.get("_certExpiry").cloned().unwrap_or(Value::Null), "_source": "VCF Operations (registered service)"}));
+    }
+    // applications Infrastructure Health monitors
+    for (kind, name) in APPS {
+        for r in inventory_of(d, kind) {
+            let mut fq = app_host(r);
+            if *kind == "ARIA_OPS_APP" && (fq == "localhost" || fq.is_empty()) {
+                fq = self_host.clone();
+            }
+            let mut ver = if *kind == "ARIA_OPS_APP" && fq == self_host { ctx.version.clone() } else { version_prop(r) };
+            if ver.is_empty() && *kind == "NSX_T_APP" {
+                // the NSX adapter instance names the NSX version
+                ver = d.monitored.iter().find(|a| adapter_kind_of(a) == "NSXTAdapter" && host_of(&ident(a, "NSXTHOST")) == fq).map(|a| ident(a, "NSX_VERSION")).unwrap_or_default();
+            }
+            // same component already listed by a registered service: add the health there
+            if let Some(x) = rows.iter_mut().find(|x| text(x.get("fqdn")) == fq && text(x.get("_name")).eq_ignore_ascii_case(name)) {
+                x["_health"] = json!(text(r.get("resourceHealth")));
+                if text(x.get("version")).is_empty() {
+                    x["version"] = json!(ver);
+                }
+                continue;
+            }
+            let (inst, dom) = place(&fq);
+            let scope = if ["SDDC_MANAGER_APP", "VC_APP", "NSX_T_APP", "VSAN_APP"].contains(kind) { "INSTANCE" } else { "FLEET" };
+            rows.push(json!({"scope": scope, "_instance": inst, "_domain": dom, "_name": name, "version": ver, "componentType": kind, "fqdn": fq,
+                "_health": text(r.get("resourceHealth")), "_status": collection_status(r), "_certExpiry": null, "_source": "VCF Operations (Infrastructure Health)"}));
+        }
+    }
+    // ESX hosts the vCenter adapters report
+    let mut hosts: Vec<&Value> = d.hosts.iter().collect();
+    hosts.sort_by_key(|h| (prop(h, "summary|parentVcenter"), prop(h, "summary|parentCluster"), text(h.pointer("/resourceKey/name"))));
+    for h in hosts {
+        let vc = host_of(&prop(h, "summary|parentVcenter"));
+        let (inst, dom) = place(&vc);
+        let ver = { let v = prop(h, "summary|version_4d"); if v.is_empty() { prop(h, "summary|version") } else { v } };
+        let st = [prop(h, "runtime|connectionState"), prop(h, "runtime|maintenanceState").replace("notInMaintenance", ""), prop(h, "runtime|powerState")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
+        rows.push(json!({"scope": "INSTANCE", "_instance": inst, "_domain": dom, "_cluster": prop(h, "summary|parentCluster"), "_name": "ESX", "version": ver, "componentType": "HostSystem",
+            "fqdn": text(h.pointer("/resourceKey/name")), "_health": text(h.get("resourceHealth")), "_status": st,
+            "vcenter": {"fqdn": vc}, "_certExpiry": null, "_source": "VCF Operations (vCenter adapter)"}));
+    }
+    for x in rows {
+        if !have(&out, &text(x.get("_name")), &text(x.get("fqdn"))) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// The address an adapter instance collects from (its host, URL, server or endpoint identifier).
+fn adapter_target(a: &Value) -> String {
+    let ids = a.pointer("/resourceKey/resourceIdentifiers").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let pick = ids.iter().find(|i| {
+        let n = text(i.pointer("/identifierType/name")).to_lowercase();
+        let v = text(i.get("value"));
+        let addr = (v.contains('.') || v.contains(':')) && !v.contains(' ');
+        addr && (n.contains("host") || n.contains("url") || n.contains("server") || n.contains("endpoint") || n.ends_with("vaip")) && !n.contains("monitor")
+    });
+    pick.map(|i| host_of(&text(i.get("value")))).unwrap_or_default()
+}
+
+/// VCF instance of an adapter instance (by the SDDC Manager it names).
+fn adapter_instance(a: &Value, m: &Map) -> String {
+    let uuid = [ident(a, "VCF_UUID"), ident(a, "SDDC_MANAGER_UUID"), ident(a, "SDDCManager_uuid")].into_iter().find(|x| !x.is_empty()).unwrap_or_default();
+    let sddc = ident(a, "SDDCManager_Hostname").to_lowercase();
+    if let Some(i) = m.instances.iter().find(|i| (!uuid.is_empty() && text(i.get("uuid")).eq_ignore_ascii_case(&uuid)) || (!sddc.is_empty() && text(i.get("sddc")) == sddc)) {
+        return text(i.get("name"));
+    }
+    // the vCenter, NSX Manager or SDDC Manager it collects from
+    let t = adapter_target(a);
+    if t.is_empty() {
+        return String::new();
+    }
+    m.instances
+        .iter()
+        .find(|i| text(i.get("sddc")) == t)
+        .map(|i| text(i.get("name")))
+        .or_else(|| m.domains.iter().find(|x| text(x.get("vc")) == t || text(x.get("nsx")) == t).map(|x| text(x.get("instance"))))
+        .unwrap_or_default()
 }
 
 /// vcfopsHealth: things worth a look, one row each.
@@ -686,18 +1159,41 @@ fn health(d: &Data, m: &Map, comps: &[Value], ctx: &Ctx) -> Vec<Value> {
         if at(l, "backupConfig").is_some() && boolean(at(l, "backupConfig.fullSchedule.enabled")) != Some(true) {
             add(text(i.get("name")), "VCF instance", text(i.get("name")), "no scheduled full backup of the management components".into());
         }
-        let a = i.get("adapter").unwrap_or(&Value::Null);
-        if let Some(lc) = ms_of(a, "lastCollected")
-            && ctx.now_ms - lc > DAY_MS
-        {
-            add(text(a.pointer("/resourceKey/name")), "VCF integration", text(i.get("name")), format!("last collection {} days ago", (ctx.now_ms - lc) / DAY_MS));
-        }
         for (k, what) in [("_groupCertExpiry", "SDDC group certificate"), ("_depotCertExpiry", "Software depot certificate")] {
             match expiry_state(ctx, ms_of(l, k), ctx.cert_warn_days) {
                 "Expired" => add(text(i.get("name")), what, text(i.get("name")), "certificate expired".into()),
                 "Expiring" => add(text(i.get("name")), what, text(i.get("name")), format!("certificate expires in {} days", ctx.days_to(ms_of(l, k)).unwrap_or(0))),
                 _ => {}
             }
+        }
+    }
+    for hst in &d.hosts {
+        let name = ctx.host(&text(hst.pointer("/resourceKey/name")));
+        let vc = host_of(&prop(hst, "summary|parentVcenter"));
+        let inst = m.domains.iter().find(|x| !vc.is_empty() && text(x.get("vc")) == vc).map(|x| text(x.get("instance"))).unwrap_or_default();
+        let cs = prop(hst, "runtime|connectionState");
+        if !cs.is_empty() && cs != "connected" {
+            add(name.clone(), "ESX host", inst.clone(), format!("connection state {cs}"));
+        }
+        if prop(hst, "runtime|maintenanceState") == "inMaintenance" {
+            add(name.clone(), "ESX host", inst.clone(), "in maintenance mode".into());
+        }
+        let hc = text(hst.get("resourceHealth"));
+        if ["RED", "ORANGE"].contains(&hc.as_str()) {
+            add(name, "ESX host", inst, format!("health {} in VCF Operations", hc.to_lowercase()));
+        }
+    }
+    for a in &d.monitored {
+        let msg = text(a.get("messageFromAdapterInstance"));
+        let name = text(a.pointer("/resourceKey/name"));
+        let k = adapter_kind_of(a);
+        let kind = d.kinds.get(&k).cloned().filter(|n| !n.is_empty()).unwrap_or(k);
+        if !msg.is_empty() {
+            add(name.clone(), "Adapter instance", adapter_instance(a, m), format!("{kind}: {msg}"));
+        } else if let Some(lc) = ms_of(a, "lastCollected")
+            && ctx.now_ms - lc > DAY_MS
+        {
+            add(name, "Adapter instance", adapter_instance(a, m), format!("{kind}: last collection {} days ago", (ctx.now_ms - lc) / DAY_MS));
         }
     }
     for dm in &d.domains {
@@ -709,8 +1205,12 @@ fn health(d: &Data, m: &Map, comps: &[Value], ctx: &Ctx) -> Vec<Value> {
     }
     for c in comps {
         let s = text(c.get("_status"));
-        if !s.is_empty() && s != "Running" {
+        if text(c.get("_source")) == "Fleet Lifecycle" && !s.is_empty() && s != "Running" {
             add(text(c.get("_name")), "Component", text(c.get("_instance")), format!("status {s}"));
+        }
+        let hc = text(c.get("_health"));
+        if text(c.get("componentType")) != "HostSystem" && ["RED", "ORANGE", "YELLOW"].contains(&hc.as_str()) {
+            add(text(c.get("_name")), "Component", text(c.get("_instance")), format!("health {} in VCF Operations ({})", hc.to_lowercase(), text(c.get("fqdn"))));
         }
         if text(c.get("importStatus")) == "IMPORT_FAILED" {
             add(text(c.get("_name")), "Component", text(c.get("_instance")), "import failed".into());
@@ -838,5 +1338,87 @@ mod tests {
         assert_eq!(h.rows.len(), 4, "expired + expiring certificate, expiring + expired password");
         let dm = sheet("vcfopsDomain");
         assert_eq!(dm.rows[0][col(dm, "Certificates expired or expiring")].to_csv(), "2");
+    }
+
+    /// A fleet as VCF Operations 9.1 describes it when Fleet Lifecycle does not answer (shapes
+    /// from a real system): VCF integration, Infrastructure Health, Management Services, vCenter
+    /// adapter hosts.
+    #[test]
+    fn fleet_from_vcf_operations() {
+        let id = |n: &str, v: &str| json!({"identifierType": {"name": n, "dataType": "STRING"}, "value": v});
+        let p = |n: &str, v: &str| json!({"name": n, "value": v});
+        let res = |kind: &str, ak: &str, name: &str, ids: Vec<Value>, props: Vec<Value>, adapter: &str, rid: &str| json!({"identifier": rid, "resourceKey": {"name": name, "adapterKindKey": ak, "resourceKindKey": kind, "resourceIdentifiers": ids}, "resourceHealth": "GREEN", "resourceStatusStates": [{"adapterInstanceId": adapter, "resourceStatus": "DATA_RECEIVING"}], "_props": props});
+        let mut d = Data::default();
+        let now = 1_800_000_000_000i64;
+        d.kinds = [("VcfAdapter", "VMware Cloud Foundation"), ("VMSP", "VCF Management Services Adapter"), ("NSXTAdapter", "NSX")].into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let vcf = json!({"id": "a-vcf", "resourceKey": {"name": "vcf01", "adapterKindKey": "VcfAdapter", "resourceIdentifiers": [id("SDDCManager_Hostname", "sddc01.example.local"), id("SDDCManager_uuid", "U1")]}, "lastCollected": now - 60_000});
+        let vmsp = json!({"id": "a-vsp", "resourceKey": {"name": "vsp01.example.local", "adapterKindKey": "VMSP", "resourceIdentifiers": [id("VCF_UUID", "U1"), id("VMSP_API_HOST", "vsp01.example.local")]}, "messageFromAdapterInstance": "No route to host"});
+        let nsx = json!({"id": "a-nsx", "resourceKey": {"name": "nsx01.example.local", "adapterKindKey": "NSXTAdapter", "resourceIdentifiers": [id("NSXTHOST", "nsx01.example.local"), id("NSX_VERSION", "9.1.1.0.2")]}});
+        d.adapters = vec![vcf.clone()];
+        d.monitored = vec![vcf, vmsp, nsx];
+        d.domains = vec![json!({"integration": "a-vcf", "integrationName": "vcf01", "domainId": "api-1", "vcUrl": "vc01.example.local", "state": "Configured"})];
+        d.inventory = vec![
+            res("VcfAdapterInstance", "VcfAdapter", "vcf01", vec![id("SDDCManager_Hostname", "sddc01.example.local")], vec![p("configuration|VCF_Version", "9.1.1.0.1")], "a-vcf", "r1"),
+            res("VCFDomain", "VcfAdapter", "m01", vec![id("SDDCManager_Hostname", "sddc01.example.local"), id("Type", "MANAGEMENT"), id("VcfDomainId", "D1"), id("VcUrl", "vc01.example.local"), id("NsxUrl", "nsx01.example.local")], vec![p("configuration|VCVersion", "9.1.1.0.3"), p("configuration|DomainState", "ACTIVE")], "a-vcf", "r2"),
+            res("VCF_DEPLOYMENT", "VMWARE_INFRA_HEALTH", "sddc01.example.local", vec![id("VCF_DEPLOYMENT_URL", "sddc01.example.local")], vec![], "a-ih", "r3"),
+            res("VC_APP", "VMWARE_INFRA_HEALTH", "vCenter-vc01", vec![id("VC_APP_URL", "vc01.example.local")], vec![p("APPLICATION|VERSION", "9.1.1.0.3")], "a-ih", "r4"),
+            res("NSX_T_APP", "VMWARE_INFRA_HEALTH", "NSX-nsx01", vec![id("NSX_T_APP_URL", "nsx01.example.local")], vec![], "a-ih", "r5"),
+            res("VMSP_CLUSTER", "VMSP", "vsp01.example.local", vec![], vec![p("summary|clusterType", "Management"), p("CertificateSummaryPropGroup:Primary|EndDate", "Sat Jun 17 01:29:43 GMT+03:00 2028")], "a-vsp", "r6"),
+            res("vsp", "VMSP", "vsp", vec![], vec![p("summary|clusterType", "Management")], "a-vsp", "r7"),
+            res("vcf-fleet-lcm", "VMSP", "vcf-fleet-lcm", vec![], vec![], "a-vsp", "r8"),
+        ];
+        d.vmsp_children.insert("r8".into(), vec![json!({"resourceKey": {"name": "vcf-fleet-build-service"}}), json!({"resourceKey": {"name": "vcf-fleet-lcm-db"}})]);
+        d.services = vec![json!({"type": "VCF_FLEET_LCM", "name": "VCF Fleet LCM", "address": "fleet.example.local", "version": "9.1.1.0.4"}), json!({"type": "VCF_VSP", "address": "vsp01.example.local", "version": "9.1.1.0.5"})];
+        d.hosts = ["esx01.example.local", "esx02.example.local"].iter().map(|h| res("HostSystem", "VMWARE", h, vec![], vec![p("summary|parentVcenter", "vc01.example.local"), p("summary|parentCluster", "c01"), p("summary|version_4d", "9.1.1.1.6"), p("runtime|connectionState", "connected")], "a-vc", h)).collect();
+        d.certificates = vec![json!({"appliance": "VCENTER", "applianceFqdn": "vc01.example.local", "daysToExpire": 400, "domainId": "D1"})];
+        let anon = crate::anon::Anon::new(b"0123456789abcdef0123456789abcdef", false);
+        let ctx = Ctx { anon: Some(&anon), server: "ops.example.local:443".into(), version: "9.1.1.0".into(), cert_warn_days: 30, password_warn_days: 14, now_ms: now };
+        assert_eq!(instance_keys(&d), vec!["sddc01.example.local".to_string()]);
+        let b = build(&d, &ctx);
+        for s in &b {
+            for r in &s.rows {
+                assert_eq!(r.len(), s.headers.len(), "{}", s.name);
+            }
+        }
+        let sheet = |n: &str| b.iter().find(|s| s.name == n).unwrap();
+        let cell = |s: &Built, row: usize, h: &str| s.rows[row][s.headers.iter().position(|x| x == h).unwrap_or_else(|| panic!("{h}"))].to_csv();
+        let i = sheet("vcfopsInstance");
+        assert_eq!(i.rows.len(), 1);
+        assert_eq!(cell(i, 0, "VCF version"), "9.1.1.0.1");
+        assert_eq!(cell(i, 0, "Management vCenter"), "vc01.example.local");
+        assert_eq!(cell(i, 0, "VCF Services Runtime"), "vsp01.example.local");
+        let dm = sheet("vcfopsDomain");
+        assert_eq!((cell(dm, 0, "Domain"), cell(dm, 0, "Type"), cell(dm, 0, "vCenter version"), cell(dm, 0, "State in VCF Operations")), ("m01".into(), "Management".into(), "9.1.1.0.3".into(), "Configured".into()));
+        assert_eq!((cell(dm, 0, "ESX hosts"), cell(dm, 0, "Clusters"), cell(dm, 0, "Certificates")), ("2".into(), "c01".into(), "1".into()));
+        let c = sheet("vcfopsComponent");
+        let row = |name: &str| (0..c.rows.len()).find(|&r| cell(c, r, "Component") == name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(cell(c, row("vCenter"), "Version"), "9.1.1.0.3");
+        assert_eq!(cell(c, row("vCenter"), "Domain"), "m01");
+        assert_eq!(cell(c, row("NSX Manager"), "Version"), "9.1.1.0.2", "from the NSX adapter");
+        let esx = row("ESX");
+        assert!(cell(c, esx, "FQDN").starts_with("esx-"), "ESX anonymized");
+        assert_eq!((cell(c, esx, "Cluster"), cell(c, esx, "Version")), ("c01".into(), "9.1.1.1.6".into()));
+        let m = sheet("vcfopsMgmtService");
+        let srow = |name: &str| (0..m.rows.len()).find(|&r| cell(m, r, "Service") == name).unwrap_or_else(|| panic!("{name}"));
+        let f = srow("Fleet Lifecycle");
+        assert_eq!((cell(m, f, "Scope"), cell(m, f, "Version"), cell(m, f, "Registered in VCF Operations")), ("Fleet".into(), "9.1.1.0.4".into(), "Yes".into()));
+        assert_eq!(cell(m, f, "Parts"), "vcf-fleet-build-service, vcf-fleet-lcm-db");
+        let v = srow("VCF Services Runtime");
+        assert_eq!((cell(m, v, "Instance"), cell(m, v, "Version"), cell(m, v, "Cluster type")), ("vcf01".into(), "9.1.1.0.5".into(), "Management".into()));
+        assert!(cell(m, v, "Certificate expires").starts_with("2028"), "runtime certificate from the cluster");
+        let a = sheet("vcfopsAdapterInstance");
+        assert_eq!(a.rows.len(), 3);
+        let h = sheet("vcfopsHealth");
+        assert!((0..h.rows.len()).any(|r| cell(h, r, "Message").contains("No route to host")));
+    }
+
+    #[test]
+    fn error_messages() {
+        let lcm = br#"{"code":"X","message":{"defaultMessage":"Unexpected exception occurred while querying components."},"detail":"Unexpected exception occurred while querying components. Cause: Connection refused"}"#;
+        assert_eq!(super::super::err_message_for_test(lcm), "Unexpected exception occurred while querying components. Cause: Connection refused");
+        let lcm2 = br#"{"message":{"defaultMessage":"Internal Server Error for service x."},"detail":"Could not open JPA EntityManager"}"#;
+        assert_eq!(super::super::err_message_for_test(lcm2), "Internal Server Error for service x. (Could not open JPA EntityManager)");
+        assert_eq!(super::super::err_message_for_test(br#"{"message":"Request Validation Failed","httpStatusCode":400}"#), "Request Validation Failed");
+        assert_eq!(java_date_ms("Sat Jun 17 01:29:43 GMT+03:00 2028"), Some(1_844_807_383_000));
     }
 }

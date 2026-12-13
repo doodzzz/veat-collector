@@ -1,4 +1,4 @@
-# VEAT Collector 1.10.0
+# VEAT Collector 1.10.1
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
 one, an **inventory workbook in the layout VEAT imports**
@@ -13,8 +13,10 @@ services), the VCF instances with their management and workload domains, every
 fleet-managed **certificate** and **password account** with its expiry state (Expired,
 Expiring within `--cert-warn-days` / `--password-warn-days`, or OK), password policies and
 their compliance, and the VCF integration's inventory, into
-`VEAT-Collector_vcfops_export_<VCF Operations>_<date>.xlsx` (18 sheets). Passwords are never
-read. See *VCF Operations* below.
+`VEAT-Collector_vcfops_export_<VCF Operations>_<date>.xlsx` (19 sheets). Passwords are never
+read. Since 1.10.1 the instances, domains, components (with versions, ESX hosts included) and
+management services come from VCF Operations' own inventory, so they are filled even when Fleet
+Lifecycle does not answer. See *VCF Operations* below.
 
 Since 1.9.0 (web page): a **Logs** page holds the collector summaries (one CSV per
 collection run), each deletable, or all at once; they no longer appear among the exports.
@@ -601,8 +603,8 @@ vcfops02.example.local,,vIDMAuthSource\svc-veat@example.local,ChangeMe!
 
 **The account.** An administrator works. For a reading-only account, give a VCF Operations
 user a role with read access to **fleet management** (certificate management, password
-management, password policies) and to the **VCF integrations** (adapters, resources and
-their properties). Anything the account may not read is reported in one warning
+management, password policies), the **VCF integrations** and the **inventory** (adapter
+instances, resources, their properties and relationships). Anything the account may not read is reported in one warning
 (`ok-with-warnings`) naming the APIs; the other sheets are written. The collector signs in
 (`/suite-api/api/auth/token/acquire`), only sends `GET` requests and read-only queries, and
 releases its token at the end.
@@ -612,24 +614,40 @@ services APIs it reads first appeared there. An earlier release fails with a mes
 says so. The check line shows the version, the account and how many certificates,
 password accounts and management services it sees.
 
-**Fleet Lifecycle.** The fleet's components, versions and management services come from
-Fleet Lifecycle, which VCF Operations registers as an integration service. The collector
-exchanges its VCF Operations token for a Fleet Lifecycle token (no extra credentials).
-When Fleet Lifecycle is not registered or does not answer, a warning says so and the
-component sheets stay empty; the rest of the workbook is written.
+**Where the fleet comes from.** VCF Operations already monitors the fleet, and the collector
+reads what it knows:
 
-**What is collected** — `VEAT-Collector_vcfops_export_<VCF Operations>_<date>.xlsx`, 18
+* the **VCF integrations** (adapter instances VCF Operations accepts as VCF integration
+  accounts: their SDDC Manager, VCF version and domains with their type, vCenter, NSX and
+  versions);
+* **Infrastructure Health** (VCF deployments and domains, SDDC Manager, vCenter, NSX, vSAN
+  and the VCF Operations components, with their versions and health);
+* the **VCF Management Services adapter** (each VCF Services Runtime cluster and the
+  management services running on it, with their parts);
+* the **vCenter adapters** (ESX hosts: version, cluster, connection state);
+* the **management services registered** in VCF Operations (address, version, certificate);
+* every **adapter instance** and whether it collects.
+
+**Fleet Lifecycle**, registered in VCF Operations as a management service, adds its own view
+(component list with sizes and nodes, release versions, SDDC lifecycle and backup settings).
+The collector exchanges its VCF Operations token for a Fleet Lifecycle token (no extra
+credentials) and reads each of its lists on its own: when one fails, one warning names what
+failed and why (for example "Could not open JPA EntityManager"), and everything else is still
+written from VCF Operations.
+
+**What is collected** — `VEAT-Collector_vcfops_export_<VCF Operations>_<date>.xlsx`, 19
 sheets, each with a `VCF Operations` column at the end:
 
 | Area | Sheets |
 | --- | --- |
-| VCF Operations and the fleet | `vcfopsSite` (VCF Operations version and node status, Fleet Lifecycle version, target and available versions, counts of everything below, expired and expiring certificates and passwords, the account's roles), `vcfopsNodeService` (the VCF Operations services and their health) |
-| VCF instances and domains | `vcfopsInstance` (one row per VCF instance: primary, SDDC group, SDDC Lifecycle, management vCenter, VCF Services Runtime, software depot, status, domains, backup schedules and storage, the VCF integration's state and last collection, SDDC group and depot certificate expiry), `vcfopsDomain` (management and workload domains: instance, vCenter, state in VCF Operations, health, certificates and password accounts with how many are expired or expiring) |
-| Deployed components and versions | `vcfopsComponent` (every component of the fleet and of each instance: scope, version, type, OVA or VCF Services Runtime deployment, size, FQDN, status, nodes, vCenter, import status, certificate expiry), `vcfopsComponentNode` (their nodes), `vcfopsReleaseVersion` (the VCF releases Fleet Lifecycle knows, with the component versions of each) |
-| Management services | `vcfopsMgmtService` (fleet-level services such as Fleet Lifecycle, Salt RaaS, Log Management, License Server and Software Depot, and instance-level services such as SDDC Lifecycle, Salt Master, Identity Broker, Real-time Metrics and Telemetry: scope, instance, version, status, FQDN, VCF Services Runtime, the endpoint registered in VCF Operations and its certificate) |
+| VCF Operations and the fleet | `vcfopsSite` (VCF Operations version and node status, Fleet Lifecycle version, target and available versions and the errors it answered with, counts of everything below, expired and expiring certificates and passwords, adapter instances reporting a problem, the account's roles), `vcfopsNodeService` (the VCF Operations services and their health) |
+| VCF instances and domains | `vcfopsInstance` (one row per VCF instance, that is per SDDC Manager: VCF version, health, management vCenter, domains, VCF Services Runtime clusters, the VCF integration's collection and last collection; from Fleet Lifecycle when it answers: primary, SDDC group, SDDC Lifecycle, software depot, status, backup schedules and storage, SDDC group and depot certificate expiry), `vcfopsDomain` (management and workload domains: instance, type, vCenter and NSX Manager with their versions, principal storage, clusters, ESX hosts and their versions, state in VCF and in VCF Operations, health, certificates and password accounts with how many are expired or expiring) |
+| Deployed components and versions | `vcfopsComponent` (every component of the fleet and of each instance, ESX hosts included: scope, instance, domain, cluster, version, type, FQDN, status, health, certificate expiry and where the row comes from; from Fleet Lifecycle also deployment, size, nodes and import status), `vcfopsComponentNode` (their nodes, from Fleet Lifecycle), `vcfopsReleaseVersion` (the VCF releases Fleet Lifecycle knows, with the component versions of each) |
+| Management services | `vcfopsMgmtService` (fleet-level services such as Fleet Lifecycle, Software Depot, Salt RaaS and Log Management, and instance-level services such as SDDC Lifecycle, Salt Master, Identity Broker, Telemetry, Real-time Metrics and the VCF Services Runtime itself: scope, instance, version, VCF Services Runtime cluster and its type, health, collection status, the parts it is made of, the endpoint registered in VCF Operations and its certificate; then registered services that run elsewhere) |
+| What VCF Operations monitors | `vcfopsAdapterInstance` (every adapter instance: type, name, target, instance, collector, last collection, resources and metrics collected, the message it reports) |
 | Certificates | `vcfopsCertificate` (every fleet-managed certificate: appliance, instance, domain, VCF component, endpoint, purpose, chain role, subject, issuer, SANs, CA type, status, days to expire, expiry date, **Expiry state** Expired / Expiring / OK, auto renew and its last failure; soonest expiry first), `vcfopsCertAuthority` (the configured certificate authorities, without secrets) |
 | Passwords | `vcfopsPassword` (every managed account: appliance, instance, domain, user, account and credential type, alias, managed by, status, last changed, age, expiry date, days to expire, **Expiry state**; soonest expiry first — the passwords themselves are never read), `vcfopsPasswordPolicy` (length, character classes, history, expiration, warning, lockout), `vcfopsPolicyCompliance` (each component group's compliance with its policy), `vcfopsPolicyComponent` (each component's compliance and constraints) |
-| VCF integration inventory | `vcfopsInventory` (the resources of the VCF integration: kind, name, health, state, collection status, identifiers), `vcfopsProperty` (their properties, one row each) |
+| VCF inventory | `vcfopsInventory` (the resources of the VCF integration, Infrastructure Health, Infrastructure Management, Management Services, Real-time Metrics and Configuration Management adapters: kind, name, health, state, collection status, adapter instance, identifiers), `vcfopsProperty` (their properties, one row each) |
 | Collector | `vcfopsHealth`, `vcfopsMetaData` (versions, time zone, anonymization and the two warning windows) |
 
 `veat-collector layout --source vcfops` (and *Compare & layout* on the web page) lists
@@ -638,20 +656,24 @@ every column; `docs/WORKBOOK-LAYOUT.md` describes them.
 * **Expiry state.** A certificate expiring within `--cert-warn-days` (default 30), or a
   password within `--password-warn-days` (default 14), is *Expiring*; one already past is
   *Expired*. Days are counted from the collection time, in whole days.
-* Instances are matched to their VCF integration in VCF Operations by the management
-  vCenter; domains are listed as VCF Operations sees them (configured, not configured or
-  removed).
+* A VCF instance is one SDDC Manager: the VCF integration, the VCF deployment Infrastructure
+  Health monitors and Fleet Lifecycle's SDDC lifecycle service for it are joined into one
+  row. Domains are listed as the VCF integration reports them, with the state VCF
+  Operations gives them (configured, not configured or removed).
+* A password account with no expiry date says so (*No expiry date*).
 * Never written: passwords, private keys, CA secrets and user names of CA accounts, tokens,
   and identifiers or properties that hold a password or secret.
 * `vcfopsHealth` checks: VCF Operations node or services not healthy; Fleet Lifecycle down;
-  an SDDC Lifecycle not healthy; an instance without a scheduled full backup; a VCF
-  integration that has not collected for more than a day; domains not configured in VCF
-  Operations; components or their nodes not running, or a failed import; SDDC group,
+  an SDDC Lifecycle not healthy; an instance without a scheduled full backup; an adapter
+  instance that reports a problem or has not collected for more than a day; domains not
+  configured in VCF Operations; components whose health is red, orange or yellow in VCF
+  Operations; ESX hosts not connected, in maintenance mode or red or orange; Fleet
+  Lifecycle components or their nodes not running, or a failed import; SDDC group,
   depot, component and management service certificates expired or expiring; every
   certificate expired or expiring, and failed auto renewals; passwords expired or
   expiring; component groups and components not compliant with their password policy.
 * Speed: VCF Operations lists are read in pages of 200 and properties 50 resources at a
-  time; Fleet Lifecycle in pages of 100. Busy answers (HTTP 429, 502, 503, 504) and
+  time (for ESX hosts only the ten properties used); Fleet Lifecycle in pages of 100. Busy answers (HTTP 429, 502, 503, 504) and
   network errors are retried.
 * Options: `--parallel`, the certificate, proxy and timeout options, `--csv`/`--no-xlsx`,
   the time zone, anonymization, `--upload`, `--keep` and `-q` apply as for vCenter.
@@ -675,7 +697,7 @@ every column; `docs/WORKBOOK-LAYOUT.md` describes them.
 | ESX host names | `esx-<12 hex>` (an IP used as a name is mapped like an IP) | every Host column, standalone-host names in resource pool paths, datastore host lists, dvSwitch members, vMultiPath, vHostGPU, vHostDisk, vHealth |
 | ESX IP addresses | prefix-preserving pseudo addresses | vSC_VMK IP, IPv6 and gateways |
 | Cloud Director (`--source vcd`) | the same rules | `vcdVM` name, primary IP, host and VM name in vCenter; `vcdVMNic` and `vcdVMDisk` VM, IP and external IP; `vcdHost`; `vcdHealth` |
-| VCF Operations (`--source vcfops`) | the same rules | ESX host names and addresses: ESX appliances, endpoints, subjects (CN), *Issued to* and SANs on `vcfopsCertificate`; ESX accounts (appliance, alias, managed by) on `vcfopsPassword`; ESX components on `vcfopsPolicyComponent`; ESX hosts and their properties on `vcfopsInventory` and `vcfopsProperty`; `vcfopsHealth`. Appliance names (vCenter, NSX, SDDC Manager, VCF Operations and the management services) are kept. |
+| VCF Operations (`--source vcfops`) | the same rules | ESX host names and addresses: ESX appliances, endpoints, subjects (CN), *Issued to* and SANs on `vcfopsCertificate`; ESX accounts (appliance, alias, managed by) on `vcfopsPassword`; ESX components on `vcfopsPolicyComponent`; ESX hosts on `vcfopsComponent`; ESX hosts and their properties on `vcfopsInventory` and `vcfopsProperty`; `vcfopsHealth`. Appliance names (vCenter, NSX, SDDC Manager, VCF Operations and the management services) are kept. |
 | Supervisor addresses | prefix-preserving pseudo addresses; a DNS name becomes `sv-<12 hex>` (ports and `https://` are kept) | vSupervisor API endpoint, API server management and cluster endpoints, API server DNS names, API servers, control plane starting IP, gateway and floating IP |
 
 * Names are HMAC-SHA256 pseudonyms; addresses use Crypto-PAn (AES): two addresses that
@@ -748,7 +770,7 @@ Rust 1.97 and zig as linker (`--glibc217`) so that it runs on glibc 2.17 and new
 | `VEAT-Collector_export_all_<vCenter>_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (41 sheets: 27 inventory sheets, 2 GPU sheets, the host storage devices and 11 Supervisor/VPC sheets). `<vCenter>` is named like the folder: the `fqdn` (or `ip`) of the list, plus `_<port>` when not 443. Before 1.8.1 the name had no `<vCenter>`. |
 | `VEAT-Collector_export_all_<vCenter>_YYYY-MM-DD_HH.MM.SS_csv/VEAT-Collector_tab<sheet>.csv` | With `--csv`: one CSV per sheet (1.0.0 wrote them to `csv/`). The CSV files keep their names so that VEAT recognises each sheet. |
 | `VEAT-Collector_vcd_export_<Cloud Director>_YYYY-MM-DD_HH.MM.SS.xlsx` | A Cloud Director collection (`--source vcd`, 48 sheets; with `--csv`, `VEAT-Collector_tab<sheet>.csv` in `…_csv/`). |
-| `VEAT-Collector_vcfops_export_<VCF Operations>_YYYY-MM-DD_HH.MM.SS.xlsx` | A VCF Operations collection (`--source vcfops`, 18 sheets; with `--csv`, `VEAT-Collector_tab<sheet>.csv` in `…_csv/`). |
+| `VEAT-Collector_vcfops_export_<VCF Operations>_YYYY-MM-DD_HH.MM.SS.xlsx` | A VCF Operations collection (`--source vcfops`, 19 sheets; with `--csv`, `VEAT-Collector_tab<sheet>.csv` in `…_csv/`). |
 | `veat-collector-debug.log` | Debug log (appended on every run, uploads and retention included). |
 | `collection-summary.json` | Status, counts, timings, warnings, account and whether it has the Read-only role. |
 

@@ -165,15 +165,10 @@ pub fn build_http_with(
             }
         }
         for x in extra {
-            let certs = if x.contains("BEGIN CERTIFICATE") {
-                reqwest::Certificate::from_pem_bundle(x.as_bytes()).unwrap_or_default()
-            } else {
-                use base64::Engine;
-                let der: String = x.chars().filter(|c| !c.is_whitespace()).collect();
-                base64::engine::general_purpose::STANDARD.decode(der).ok().and_then(|d| reqwest::Certificate::from_der(&d).ok()).into_iter().collect()
-            };
-            for c in certs {
-                b = b.add_root_certificate(c);
+            for d in crate::jsheet::cert_ders(x) {
+                if let Ok(c) = reqwest::Certificate::from_der(&d) {
+                    b = b.add_root_certificate(c);
+                }
             }
         }
     }

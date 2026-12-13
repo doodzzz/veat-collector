@@ -12,8 +12,58 @@ use std::sync::atomic::Ordering;
 
 /// Per-object reads at once.
 const PAR: usize = 8;
+/// Adapter kinds whose resources describe the VCF fleet in VCF Operations: the VCF integration,
+/// Infrastructure Health (VCF deployments, domains, SDDC Manager, vCenter, NSX, vSAN and the VCF
+/// Operations components), Infrastructure Management (Identity Broker), the VCF Management
+/// Services adapter (what runs on the VCF Services Runtime), Real-time Metrics and Configuration
+/// Management.
+pub const INVENTORY_KINDS: &[&str] = &["VcfAdapter", "VMWARE_INFRA_HEALTH", "VMWARE_INFRA_MANAGEMENT", "VMSP", "VCF_OBS_DATA_PLATFORM", "VCF_UNIFIED_CONFIG"];
 /// Resources asked per properties request.
 const PROPS_BATCH: usize = 50;
+/// Properties kept for ESX hosts (a host has about 170).
+const HOST_PROPS: &[&str] = &[
+    "summary|parentVcenter", "summary|parentCluster", "summary|parentDatacenter", "summary|version", "summary|version_4d", "runtime|connectionState", "runtime|maintenanceState",
+    "runtime|powerState",
+];
+/// Management Services adapter: resource kinds of the services themselves (their parent is the
+/// VCF Services Runtime cluster); everything else is a part of one of them.
+pub const VMSP_APPS: &[&str] = &["vcf-fleet-lcm", "vcf-fleet-depot", "salt-raas", "ops-logs", "vcf-sddc-lcm", "salt", "vidb", "telemetry-acceptor", "vcf-obs-data-platform", "vsp"];
+
+/// A property that is or holds a secret (by the last part of its name: "config|adminPassword").
+fn secret_prop(name: &str) -> bool {
+    secret_key(name.rsplit('|').next().unwrap_or(name))
+}
+
+/// Properties of resources, 50 per request: resource id -> [{name, value}], secrets left out.
+async fn properties(ops: &Ops, what: &str, ids: &[String], keep: Option<&[&str]>) -> HashMap<String, Vec<Value>> {
+    let batches: Vec<Vec<String>> = ids.chunks(PROPS_BATCH).map(|c| c.to_vec()).collect();
+    let got: Vec<Option<Value>> = stream::iter(batches)
+        .map(|b| async move {
+            let q = b.iter().map(|i| format!("resourceId={}", crate::vcd::qenc(i))).collect::<Vec<_>>().join("&");
+            ops.value(what, &format!("/api/resources/properties?{q}"), None).await
+        })
+        .buffered(PAR)
+        .collect()
+        .await;
+    let mut props = HashMap::new();
+    for v in got.into_iter().flatten() {
+        for rp in v.get("resourcePropertiesList").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+            let list: Vec<Value> = rp
+                .get("property")
+                .and_then(|x| x.as_array())
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|p| {
+                    let n = text(p.get("name"));
+                    !secret_prop(&n) && keep.is_none_or(|k| k.iter().any(|x| x.eq_ignore_ascii_case(&n)))
+                })
+                .collect();
+            props.insert(text(rp.get("resourceId")), list);
+        }
+    }
+    props
+}
 
 #[derive(Default)]
 pub struct Data {
@@ -26,12 +76,23 @@ pub struct Data {
     pub services: Vec<Value>,
     /// Adapter kind of the VMware Cloud Foundation integration.
     pub vcf_kind: String,
-    /// VCF integrations (adapter instances), password identifiers left out.
+    /// Adapter kind key -> name.
+    pub kinds: HashMap<String, String>,
+    /// VCF integration accounts (adapter instances VCF Operations accepts as VCF integrations),
+    /// password identifiers left out; `_integration` = its `/api/integrations/vcf/{id}` answer.
     pub adapters: Vec<Value>,
+    /// Every adapter instance (what VCF Operations monitors), password identifiers left out.
+    pub monitored: Vec<Value>,
     /// `{integration, integrationName, domainId, vcUrl, state}`.
     pub domains: Vec<Value>,
-    /// Resources of the VCF adapter kind, `_props` = [{name, value}].
+    /// Resources of the VCF related adapter kinds (`INVENTORY_KINDS`), `_props` = [{name, value}].
     pub inventory: Vec<Value>,
+    /// Fleet Lifecycle reads that failed: (what, error).
+    pub fleet_errors: Vec<(String, String)>,
+    /// ESX hosts VCF Operations' vCenter adapters report, `_props` limited to `HOST_PROPS`.
+    pub hosts: Vec<Value>,
+    /// Management Services: application resource id -> its children (services, databases).
+    pub vmsp_children: HashMap<String, Vec<Value>>,
     /// Fleet Lifecycle: `{address, version, system, health}`.
     pub fleet: Value,
     /// SDDC lifecycle services, one per VCF instance.
@@ -66,9 +127,10 @@ impl Data {
         )
     }
 
-    /// VCF instances: SDDC lifecycle services, or VCF integrations when Fleet Lifecycle was not read.
+    /// VCF instances (one per SDDC Manager): VCF integrations, VCF deployments VCF Operations
+    /// monitors and SDDC lifecycle services, counted once each.
     pub fn instance_count(&self) -> usize {
-        if self.sddc_lcms.is_empty() { self.adapters.len() } else { self.sddc_lcms.len().max(self.adapters.len()) }
+        crate::vcfops::sheets::instance_keys(self).len()
     }
 
     /// ESX hosts seen (certificates and password accounts of ESX appliances).
@@ -91,17 +153,25 @@ pub fn is_fleet_lcm(s: &Value) -> bool {
 
 /// The adapter kind of the VMware Cloud Foundation integration.
 fn vcf_kind(kinds: &[Value]) -> Option<String> {
-    let known = ["vcfadapter", "vmware_infra_management"];
     kinds
         .iter()
-        .find(|k| known.contains(&text(k.get("key")).to_lowercase().as_str()))
-        .or_else(|| {
-            kinds.iter().find(|k| {
-                let n = text(k.get("name")).to_lowercase();
-                n.contains("cloud foundation") && !["operations", "automation", "network", "log"].iter().any(|x| n.contains(x))
-            })
-        })
+        .find(|k| text(k.get("key")).eq_ignore_ascii_case("VcfAdapter"))
+        .or_else(|| kinds.iter().find(|k| text(k.get("name")).eq_ignore_ascii_case("VMware Cloud Foundation")))
         .map(|k| text(k.get("key")))
+}
+
+/// An adapter instance or resource without secrets: password identifiers, certificates, links.
+fn clean(mut a: Value) -> Value {
+    if let Some(ids) = a.pointer_mut("/resourceKey/resourceIdentifiers").and_then(|x| x.as_array_mut()) {
+        ids.retain(|i| text(i.pointer("/identifierType/dataType")) != "PASSWORD" && !secret_key(&text(i.pointer("/identifierType/name"))));
+    }
+    if let Some(m) = a.as_object_mut() {
+        m.remove("adapter-certificates");
+        m.remove("links");
+        m.remove("credentialInstanceId");
+    }
+    scrub(&mut a);
+    a
 }
 
 /// Keys never written: values that are or hold secrets.
@@ -170,74 +240,109 @@ pub async fn fetch(ops: &Ops, o: &Opts, key: &str, session: &Value) -> anyhow::R
     // ---------------- VCF integrations: instances and domains
     events::phase(key, "VCF instances");
     let kinds = ops.value("adapter kinds", "/api/adapterkinds", None).await.and_then(|v| v.get("adapter-kind").and_then(|x| x.as_array()).cloned()).unwrap_or_default();
-    match vcf_kind(&kinds) {
-        Some(k) => {
-            ops.log.debug(format!("VMware Cloud Foundation adapter kind: {k}"));
-            d.vcf_kind = k.clone();
-            let adapters = ops.value("VCF integrations", &format!("/api/adapters?adapterKindKey={}", crate::vcd::qenc(&k)), None).await.and_then(|v| v.get("adapterInstancesInfoDto").and_then(|x| x.as_array()).cloned()).unwrap_or_default();
-            for mut a in adapters {
-                if let Some(ids) = a.pointer_mut("/resourceKey/resourceIdentifiers").and_then(|x| x.as_array_mut()) {
-                    ids.retain(|i| text(i.pointer("/identifierType/dataType")) != "PASSWORD" && !secret_key(&text(i.pointer("/identifierType/name"))));
+    d.kinds = kinds.iter().map(|k| (text(k.get("key")), text(k.get("name")))).collect();
+    d.monitored = ops.value("adapter instances", "/api/adapters", None).await.and_then(|v| v.get("adapterInstancesInfoDto").and_then(|x| x.as_array()).cloned()).unwrap_or_default().into_iter().map(clean).collect();
+    d.vcf_kind = vcf_kind(&kinds).unwrap_or_default();
+    ops.log.debug(format!("VMware Cloud Foundation adapter kind: {}", if d.vcf_kind.is_empty() { "none" } else { &d.vcf_kind }));
+    // VCF Operations says which adapter instances are VCF integration accounts: ask it for each
+    // instance of the VCF adapter kind (every instance when that kind is not known).
+    let cands: Vec<Value> = {
+        let by_kind: Vec<Value> = d.monitored.iter().filter(|a| !d.vcf_kind.is_empty() && text(a.pointer("/resourceKey/adapterKindKey")).eq_ignore_ascii_case(&d.vcf_kind)).cloned().collect();
+        if by_kind.is_empty() { d.monitored.clone() } else { by_kind }
+    };
+    let probed: Vec<(Value, Got)> = stream::iter(cands)
+        .map(|a| async move {
+            let id = text(a.get("id"));
+            let g = ops.get(&format!("/api/integrations/vcf/{}", crate::vcd::qenc(&id))).await;
+            (a, g)
+        })
+        .buffered(PAR)
+        .collect()
+        .await;
+    for (mut a, g) in probed {
+        match g {
+            Got::Ok(v) => {
+                let mut v = v;
+                if let Some(m) = v.as_object_mut() {
+                    m.remove("certificates");
+                    m.remove("credentialInstanceId");
                 }
-                if let Some(m) = a.as_object_mut() {
-                    m.remove("adapter-certificates");
-                    m.remove("links");
-                }
-                scrub(&mut a);
+                scrub(&mut v);
+                a["_integration"] = v;
                 d.adapters.push(a);
             }
-            let domain_lists: Vec<(Value, Option<Value>)> = stream::iter(d.adapters.clone())
-                .map(|a| async move {
-                    let id = text(a.get("id"));
-                    let v = ops.value("VCF domains", &format!("/api/integrations/vcf/{}/domains", crate::vcd::qenc(&id)), None).await;
-                    (a, v)
-                })
-                .buffered(PAR)
-                .collect()
-                .await;
-            for (a, v) in domain_lists {
-                let Some(v) = v else { continue };
-                for (list, state) in [("configuredDomains", "Configured"), ("notConfiguredDomains", "Not configured"), ("removedDomains", "Removed")] {
-                    for x in v.get(list).and_then(|x| x.as_array()).cloned().unwrap_or_default() {
-                        d.domains.push(json!({"integration": text(a.get("id")), "integrationName": resource_name(&a), "domainId": text(x.get("domainId")), "vcUrl": text(x.get("vcUrl")), "state": state}));
-                    }
-                }
-            }
-            // Resources the VCF integration reports, with their properties.
-            let res = ops.query("VCF inventory", "/api/resources/query", &json!({"adapterKind": [k]}), "resourceList").await.unwrap_or_default();
-            let mut props: HashMap<String, Vec<Value>> = HashMap::new();
-            let ids: Vec<String> = res.iter().map(|r| text(r.get("identifier"))).filter(|s| !s.is_empty()).collect();
-            let batches: Vec<Vec<String>> = ids.chunks(PROPS_BATCH).map(|c| c.to_vec()).collect();
-            let got: Vec<Option<Value>> = stream::iter(batches)
-                .map(|b| async move {
-                    let q = b.iter().map(|i| format!("resourceId={}", crate::vcd::qenc(i))).collect::<Vec<_>>().join("&");
-                    ops.value("VCF inventory properties", &format!("/api/resources/properties?{q}"), None).await
-                })
-                .buffered(PAR)
-                .collect()
-                .await;
-            for v in got.into_iter().flatten() {
-                for rp in v.get("resourcePropertiesList").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
-                    let list: Vec<Value> = rp.get("property").and_then(|x| x.as_array()).cloned().unwrap_or_default().into_iter().filter(|p| !secret_key(&text(p.get("name"))) && !text(p.get("name")).to_lowercase().contains("password")).collect();
-                    props.insert(text(rp.get("resourceId")), list);
-                }
-            }
-            for mut r in res {
-                if let Some(ids) = r.pointer_mut("/resourceKey/resourceIdentifiers").and_then(|x| x.as_array_mut()) {
-                    ids.retain(|i| text(i.pointer("/identifierType/dataType")) != "PASSWORD" && !secret_key(&text(i.pointer("/identifierType/name"))));
-                }
-                let p = props.remove(&text(r.get("identifier"))).unwrap_or_default();
-                if let Some(m) = r.as_object_mut() {
-                    m.remove("links");
-                    m.insert("_props".into(), Value::Array(p));
-                }
-                d.inventory.push(r);
+            Got::Denied(_) => ops.denied("VCF integrations"),
+            Got::Missing => {}
+            // "Only VCF integration account operation is allowed": not a VCF integration
+            Got::Failed(e) => ops.log.debug(format!("{} is not a VCF integration: {e}", resource_name(&a))),
+        }
+    }
+    let domain_lists: Vec<(Value, Option<Value>)> = stream::iter(d.adapters.clone())
+        .map(|a| async move {
+            let id = text(a.get("id"));
+            let v = ops.value("VCF domains", &format!("/api/integrations/vcf/{}/domains", crate::vcd::qenc(&id)), None).await;
+            (a, v)
+        })
+        .buffered(PAR)
+        .collect()
+        .await;
+    for (a, v) in domain_lists {
+        let Some(v) = v else { continue };
+        for (list, state) in [("configuredDomains", "Configured"), ("notConfiguredDomains", "Not configured"), ("removedDomains", "Removed")] {
+            for x in v.get(list).and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+                d.domains.push(json!({"integration": text(a.get("id")), "integrationName": resource_name(&a), "domainId": text(x.get("domainId")), "vcUrl": text(x.get("vcUrl")), "state": state}));
             }
         }
-        None => {
-            if !kinds.is_empty() {
-                d.warnings.push("VCF Operations has no VMware Cloud Foundation integration: VCF instances come from Fleet Lifecycle only, without domains".into());
+    }
+    if d.adapters.is_empty() && !kinds.is_empty() {
+        d.warnings.push("VCF Operations has no VMware Cloud Foundation integration: VCF instances and domains come from what else VCF Operations monitors".into());
+    }
+
+    // ---------------- what VCF Operations knows about the fleet: resources and their properties
+    events::phase(key, "VCF inventory");
+    let inv_kinds: Vec<String> = INVENTORY_KINDS.iter().filter_map(|k| d.kinds.keys().find(|x| x.eq_ignore_ascii_case(k)).cloned()).collect();
+    if !inv_kinds.is_empty() {
+        let res = ops.query("VCF inventory", "/api/resources/query", &json!({"adapterKind": inv_kinds}), "resourceList").await.unwrap_or_default();
+        let ids: Vec<String> = res.iter().map(|r| text(r.get("identifier"))).filter(|s| !s.is_empty()).collect();
+        let mut props = properties(ops, "VCF inventory properties", &ids, None).await;
+        for r in res {
+            let p = props.remove(&text(r.get("identifier"))).unwrap_or_default();
+            let mut r = clean(r);
+            if let Some(m) = r.as_object_mut() {
+                m.insert("_props".into(), Value::Array(p));
             }
+            d.inventory.push(r);
+        }
+        // the parts of each management service on the VCF Services Runtime
+        let apps: Vec<(String, String)> = d
+            .inventory
+            .iter()
+            .filter(|r| text(r.pointer("/resourceKey/adapterKindKey")).eq_ignore_ascii_case("VMSP") && VMSP_APPS.iter().any(|k| text(r.pointer("/resourceKey/resourceKindKey")).eq_ignore_ascii_case(k)))
+            .map(|r| (text(r.get("identifier")), resource_name(r)))
+            .collect();
+        let kids: Vec<(String, Option<Value>)> = stream::iter(apps)
+            .map(|(id, _)| async move {
+                let v = ops.value("management service parts", &format!("/api/resources/{}/relationships/CHILD?pageSize=1000", crate::vcd::qenc(&id)), None).await;
+                (id, v)
+            })
+            .buffered(PAR)
+            .collect()
+            .await;
+        for (id, v) in kids {
+            let list: Vec<Value> = v.and_then(|v| v.get("resourceList").and_then(|x| x.as_array()).cloned()).unwrap_or_default().into_iter().map(clean).collect();
+            d.vmsp_children.insert(id, list);
+        }
+    }
+    // ESX hosts the vCenter adapters report (versions, cluster, state)
+    if let Some(vk) = d.kinds.keys().find(|k| k.as_str() == "VMWARE").cloned() {
+        let hs = ops.query("ESX hosts", "/api/resources/query", &json!({"adapterKind": [vk], "resourceKind": ["HostSystem"]}), "resourceList").await.unwrap_or_default();
+        let ids: Vec<String> = hs.iter().map(|r| text(r.get("identifier"))).filter(|s| !s.is_empty()).collect();
+        let mut props = properties(ops, "ESX host properties", &ids, Some(HOST_PROPS)).await;
+        for r in hs {
+            let p = props.remove(&text(r.get("identifier"))).unwrap_or_default();
+            let mut r = clean(r);
+            r["_props"] = Value::Array(p);
+            d.hosts.push(r);
         }
     }
 
@@ -246,13 +351,13 @@ pub async fn fetch(ops: &Ops, o: &Opts, key: &str, session: &Value) -> anyhow::R
     match services.iter().find(|s| is_fleet_lcm(s)) {
         None => {
             if !services.is_empty() || ops.denied.lock().expect("lock").is_empty() {
-                d.warnings.push("no Fleet Lifecycle service is registered in VCF Operations: deployed components, versions and VCF instance lifecycle details are not collected".into());
+                d.warnings.push("no Fleet Lifecycle service is registered in VCF Operations: components and versions come from VCF Operations only (no release versions or SDDC lifecycle details)".into());
             }
         }
         Some(sv) => {
             let skey = text(sv.get("key"));
             match ops.exchange(std::slice::from_ref(&skey)).await {
-                None => d.warnings.push("the token exchange for Fleet Lifecycle failed: deployed components and versions are not collected".into()),
+                None => d.warnings.push("the token exchange for Fleet Lifecycle failed: components and versions come from VCF Operations only (no release versions or SDDC lifecycle details)".into()),
                 Some((jwt, details)) => {
                     let det = details.iter().find(|x| text(x.get("key")) == skey).cloned().unwrap_or_else(|| sv.clone());
                     match Service::new(&det, jwt, o) {
@@ -275,13 +380,13 @@ pub async fn fetch(ops: &Ops, o: &Opts, key: &str, session: &Value) -> anyhow::R
         scrub(c);
     }
     if let Some(v) = ops.value("certificate authorities", "/api/fleet-management/certificate-management/certificate-authorities", None).await {
-        if let Some(m) = v.get("microsoftCertificateAuthoritySpec").filter(|x| x.is_object()) {
+        if let Some(m) = v.get("microsoftCertificateAuthoritySpec").filter(|x| !text(x.get("serverUrl")).is_empty()) {
             d.cas.push(json!({
                 "type": "Microsoft CA", "serverUrl": text(m.get("serverUrl")), "templateName": text(m.get("templateName")), "authMode": text(m.get("authMode")),
                 "clientCn": text(m.pointer("/clientCertificate/commonName")), "clientExpiry": m.pointer("/clientCertificate/expiryDate"), "clientThumbprint": text(m.pointer("/clientCertificate/thumbPrint")),
             }));
         }
-        if let Some(m) = v.get("openSSLCertificateAuthoritySpec").filter(|x| x.is_object()) {
+        if let Some(m) = v.get("openSSLCertificateAuthoritySpec").filter(|x| !text(x.get("commonName")).is_empty()) {
             d.cas.push(json!({
                 "type": "OpenSSL CA", "commonName": text(m.get("commonName")), "organization": text(m.get("organization")), "organizationUnit": text(m.get("organizationUnit")),
                 "locality": text(m.get("locality")), "state": text(m.get("state")), "country": text(m.get("country")),
@@ -302,7 +407,8 @@ pub async fn fetch(ops: &Ops, o: &Opts, key: &str, session: &Value) -> anyhow::R
 }
 
 async fn read_fleet(ops: &Ops, f: &Service, d: &mut Data, det: &Value) {
-    let system = match f.get("/v1/system").await {
+    // Health first: when Fleet Lifecycle cannot be reached at all, nothing else will answer.
+    let health = match f.get("/v1/health").await {
         Got::Ok(v) => v,
         Got::Denied(s) => {
             ops.denied(&format!("Fleet Lifecycle (HTTP {s})"));
@@ -310,17 +416,30 @@ async fn read_fleet(ops: &Ops, f: &Service, d: &mut Data, det: &Value) {
         }
         Got::Missing => Value::Null,
         Got::Failed(e) => {
-            d.warnings.push(format!("Fleet Lifecycle at {} did not answer: {e}", f.base));
+            d.warnings.push(format!("Fleet Lifecycle at {} did not answer ({e}): deployed components and versions come from VCF Operations only", f.base));
             return;
         }
     };
-    let health = match f.get("/v1/health").await {
+    // Each read on its own: one failing service of Fleet Lifecycle must not hide the others.
+    let mut errs: Vec<(String, String)> = Vec::new();
+    let system = match f.get("/v1/system").await {
         Got::Ok(v) => v,
-        _ => Value::Null,
+        Got::Denied(s) => {
+            ops.denied(&format!("Fleet Lifecycle system (HTTP {s})"));
+            Value::Null
+        }
+        Got::Missing => Value::Null,
+        Got::Failed(e) => {
+            errs.push(("versions".into(), e));
+            Value::Null
+        }
     };
     let (subject, exp) = chain_expiry(det.get("certificates"));
     d.fleet = json!({"address": f.base, "name": text(det.get("name")), "version": text(det.get("version")), "system": system, "health": health, "_certSubject": subject, "_certExpiry": exp});
-    d.sddc_lcms = f.list(ops, "SDDC lifecycle services", "/v1/sddc-lcms", "sddcLcms").await.unwrap_or_default();
+    d.sddc_lcms = f.list(ops, "SDDC lifecycle services", "/v1/sddc-lcms", "sddcLcms").await.unwrap_or_else(|e| {
+        errs.push(("SDDC lifecycle services".into(), e));
+        Vec::new()
+    });
     for x in d.sddc_lcms.iter_mut() {
         for (k, path) in [("_groupCertExpiry", "/sddcGroupCertificate"), ("_depotCertExpiry", "/fleetDepot/certificate")] {
             let (_, e) = chain_expiry(x.pointer(path));
@@ -342,7 +461,10 @@ async fn read_fleet(ops: &Ops, f: &Service, d: &mut Data, det: &Value) {
         }
         scrub(x);
     }
-    let mut comps = f.list(ops, "deployed components", "/v1/components?includeAllComponents=true", "components").await.unwrap_or_default();
+    let mut comps = f.list(ops, "deployed components", "/v1/components?includeAllComponents=true", "components").await.unwrap_or_else(|e| {
+        errs.push(("deployed components".into(), e));
+        Vec::new()
+    });
     let ids: Vec<String> = comps.iter().map(|c| text(c.get("id"))).filter(|s| !s.is_empty()).collect();
     let mut status: HashMap<String, String> = HashMap::new();
     for chunk in ids.chunks(100) {
@@ -366,7 +488,18 @@ async fn read_fleet(ops: &Ops, f: &Service, d: &mut Data, det: &Value) {
         scrub(c);
     }
     d.components = comps;
-    d.releases = f.list(ops, "release versions", "/v1/release-versions", "elements").await.unwrap_or_default();
+    d.releases = f.list(ops, "release versions", "/v1/release-versions", "elements").await.unwrap_or_else(|e| {
+        errs.push(("release versions".into(), e));
+        Vec::new()
+    });
+    if !errs.is_empty() {
+        d.warnings.push(format!(
+            "Fleet Lifecycle at {} answered with errors, so what it would add comes from VCF Operations only: {}",
+            f.base,
+            errs.iter().map(|(w, e)| format!("{w}: {e}")).collect::<Vec<_>>().join("; ")
+        ));
+        d.fleet_errors = errs;
+    }
 }
 
 #[cfg(test)]

@@ -164,15 +164,48 @@ pub fn build<C, F: Fn(&mut R<C>, &Value)>(name: &'static str, items: &[Value], c
 
 /// Subject, issuer, not-before and not-after (epoch seconds) of the first certificate in `s`:
 /// PEM text, or base64 DER.
+/// DER certificates in a text: PEM (also PEM folded onto one line with spaces, as VCF Operations
+/// hands it over), or bare base64 DER.
+pub fn cert_ders(s: &str) -> Vec<Vec<u8>> {
+    use base64::Engine;
+    let b64 = |t: &str| base64::engine::general_purpose::STANDARD.decode(t.chars().filter(|c| !c.is_whitespace()).collect::<String>()).ok();
+    if !s.contains("BEGIN CERTIFICATE") {
+        return b64(s).into_iter().collect();
+    }
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("-----BEGIN CERTIFICATE-----") {
+        let body = &rest[i + "-----BEGIN CERTIFICATE-----".len()..];
+        let Some(j) = body.find("-----END CERTIFICATE-----") else { break };
+        if let Some(d) = b64(&body[..j]) {
+            out.push(d);
+        }
+        rest = &body[j + "-----END CERTIFICATE-----".len()..];
+    }
+    out
+}
+
 pub fn cert_info(s: &str) -> Option<(String, String, i64, i64)> {
-    use rustls::pki_types::pem::PemObject;
-    let der: Vec<u8> = if s.contains("BEGIN CERTIFICATE") {
-        rustls::pki_types::CertificateDer::from_pem_slice(s.as_bytes()).ok()?.as_ref().to_vec()
-    } else {
-        use base64::Engine;
-        let b: String = s.chars().filter(|c| !c.is_whitespace()).collect();
-        base64::engine::general_purpose::STANDARD.decode(b).ok()?
-    };
+    let der = cert_ders(s).into_iter().next()?;
     let (_, c) = x509_parser::parse_x509_certificate(&der).ok()?;
     Some((c.subject().to_string(), c.issuer().to_string(), c.validity().not_before.timestamp(), c.validity().not_after.timestamp()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIBkDCCATWgAwIBAgIUZG95lUmS7v/9SsdCQKrNNbjcNAwwCgYIKoZIzj0EAwIw\nHTEbMBkGA1UEAwwSdGVzdC5leGFtcGxlLmxvY2FsMB4XDTI2MTIxMzEzMTcwM1oX\nDTM2MTIxMDEzMTcwM1owHTEbMBkGA1UEAwwSdGVzdC5leGFtcGxlLmxvY2FsMFkw\nEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/iQTbpSfDhiuNdEE9RQNdeEAIVgjP6vM\nJSjnyqU7vwtsJCAitvrsUHTCwjMf4YUO7xyUdbS+Z/PqPOLEdYxDKqNTMFEwHQYD\nVR0OBBYEFB9WhtGga2BcG+u37PsKYoj0HjlFMB8GA1UdIwQYMBaAFB9WhtGga2Bc\nG+u37PsKYoj0HjlFMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSQAwRgIh\nAOLmPztFXQGMKbY42fRtHxUXAvvNHWym8ntlxCJcOTCjAiEAxYRXmDdP+P30z0iL\n7zLUqv/3nWuPOWHj2p7KDk9P61A=\n-----END CERTIFICATE-----";
+
+    #[test]
+    fn pem_forms() {
+        let one_line = PEM.replace('\n', " ");
+        let bare: String = PEM.lines().filter(|l| !l.starts_with("-----")).collect();
+        let two = format!("{PEM}\n{PEM}");
+        for (s, n) in [(PEM.to_string(), 1), (one_line, 1), (bare, 1), (two, 2), ("not a certificate".to_string(), 0)] {
+            assert_eq!(cert_ders(&s).len(), n, "{s}");
+        }
+        let (subject, _, nb, na) = cert_info(&PEM.replace('\n', " ")).expect("one-line PEM");
+        assert!(subject.contains("test.example.local") && na > nb);
+    }
 }
