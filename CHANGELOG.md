@@ -1,5 +1,66 @@
 # Changelog
 
+## 1.10.0 (2026-12-13)
+
+VCF Operations as a third data source.
+
+- **`--source vcfops`** on `collect` and `check`: the list, in the same CSV format, holds
+  VCF Operations instances (9.1 or later; earlier releases are refused with a message that
+  says so). One VCF Operations account reads everything: a local account, or
+  `SOURCE\user` for an account of an authentication source. Through it the collector also
+  reads Fleet Lifecycle, using the token and certificate chain VCF Operations hands over,
+  so no fleet, SDDC Manager or vCenter credentials are needed. Only `GET` requests and
+  read-only queries are sent, besides opening and closing the session.
+- **`VEAT-Collector_vcfops_export_<VCF Operations>_<date>.xlsx`**, 18 sheets (CSV files
+  with `--csv`), each ending with a `VCF Operations` column:
+  - fleet: `vcfopsSite` (VCF Operations and Fleet Lifecycle versions, target and
+    available versions, counts), `vcfopsNodeService`, `vcfopsComponent` and
+    `vcfopsComponentNode` (every deployed component, fleet and instance level, with
+    version, size, deployment type, nodes, status and certificate expiry),
+    `vcfopsReleaseVersion`;
+  - instances and domains: `vcfopsInstance` (SDDC Lifecycle, management vCenter, VCF
+    Services Runtime, depot, backups, VCF integration state), `vcfopsDomain` (management
+    and workload domains with their certificate and password counts);
+  - management services: `vcfopsMgmtService` (fleet-level and instance-level services such
+    as Fleet Lifecycle, Salt, Log Management, License Server, Software Depot, SDDC
+    Lifecycle, Identity Broker, Real-time Metrics and Telemetry, with the endpoint
+    registered in VCF Operations and its certificate);
+  - certificates: `vcfopsCertificate` (every fleet-managed certificate: appliance,
+    instance, domain, subject, issuer, SANs, status, days to expire, expiry date,
+    **Expiry state** Expired / Expiring / OK, auto renew and its failures; soonest first),
+    `vcfopsCertAuthority`;
+  - passwords: `vcfopsPassword` (every managed account: appliance, user, type, status,
+    last changed, age, expiry, days to expire, **Expiry state**; soonest first; never the
+    password), `vcfopsPasswordPolicy`, `vcfopsPolicyCompliance`, `vcfopsPolicyComponent`;
+  - the VCF integration's inventory: `vcfopsInventory`, `vcfopsProperty`;
+  - `vcfopsHealth` and `vcfopsMetaData`.
+- **`--cert-warn-days`** (default 30) and **`--password-warn-days`** (default 14): the
+  windows in which a certificate or password counts as Expiring.
+- **Anonymization** follows the vCenter rules: ESX host names and addresses (in
+  certificates and their SANs, password accounts, policy components, the inventory and
+  the health sheet); appliance names are kept.
+- `collection-summary.json` has `source: vcfops`, instances, domains, certificates and
+  password accounts, and how many of them are expired or expiring. The summary table of
+  the command line shows instances and certificates for VCF Operations.
+- Never written: passwords, private keys, CA secrets, tokens, and VCF Operations
+  identifiers and properties that hold a password or secret.
+
+Web page:
+
+- **VCF Operations** under *Source* on New collection and Schedules, and as what a list
+  holds on Data Sources (with a VCF Operations CSV template). The vCenter-only options
+  are hidden and an *Expiry warnings* section holds the two windows; the anonymization
+  hint says what is replaced. Test connections, Runs, Schedules, Exports (instances and
+  domains per folder; certificates and passwords with their expired and expiring counts
+  on the folder page), Logs and Compare & layout (the VCF Operations workbook) know the
+  new source. API: `GET /api/template?source=vcfops`; `/api/meta` and `/api/layout`
+  carry `vcfops_sheets`; collection options gain `cert_warn_days` and
+  `password_warn_days`.
+- Messages that applied to every source no longer speak of vCenter only (the stop note,
+  the empty-list error, the form hints).
+
+VEAT does not import the VCF Operations workbook yet.
+
 ## 1.9.0 (2026-12-10)
 
 Web page:

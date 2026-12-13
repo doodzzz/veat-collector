@@ -216,6 +216,7 @@ async fn meta(State(app): State<S>) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "sheets": schema::ALL.len(),
         "vcd_sheets": crate::vcd::sheets::layout().len(),
+        "vcfops_sheets": crate::vcfops::sheets::layout().len(),
         "hostname": config::hostname(),
         "server_zone": server_zone(),
         "server_offset": chrono::Local::now().format("%:z").to_string(),
@@ -531,10 +532,8 @@ fn truthy(v: Option<&String>) -> bool {
 pub(crate) fn record_list_sources(app: &App) {
     for name in store::unrecorded_lists(&app.cfg) {
         let from_schedules = app.schedules.sources_for_input(&name);
-        let source = if from_schedules.iter().any(|(_, s)| s == "vcd") {
-            "vcd".to_string()
-        } else if !from_schedules.is_empty() {
-            "vcenter".to_string()
+        let source = if let Some((_, s)) = from_schedules.iter().find(|(_, s)| s != "vcenter").or(from_schedules.first()) {
+            store::source_name(s).unwrap_or("vcenter").to_string()
         } else if let Some(s) = app
             .runs
             .list()
@@ -555,9 +554,14 @@ async fn inputs(State(app): State<S>) -> Json<Value> {
     Json(json!(store::inputs(&app.cfg)))
 }
 
-/// Schedules that use the list `name` with another source than `source` (they would stop working).
-fn schedules_with_other_source(app: &App, name: &str, source: &str) -> Vec<String> {
-    app.schedules.sources_for_input(name).into_iter().filter(|(_, s)| s != source).map(|(n, _)| n).collect()
+/// Schedules that use the list `name` with another source than `source` (they would stop
+/// working), with the source they use.
+fn schedules_with_other_source(app: &App, name: &str, source: &str) -> Vec<(String, String)> {
+    app.schedules.sources_for_input(name).into_iter().filter(|(_, s)| s != source).collect()
+}
+
+fn schedule_names(v: &[(String, String)]) -> String {
+    v.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")
 }
 
 async fn upload_input(State(app): State<S>, m: Multipart) -> R<Json<Value>> {
@@ -569,7 +573,7 @@ async fn upload_input(State(app): State<S>, m: Multipart) -> R<Json<Value>> {
     if replace {
         let other = schedules_with_other_source(&app, &name, source);
         if !other.is_empty() {
-            return err(StatusCode::CONFLICT, format!("schedule(s) {} use '{name}' for {}: change or delete them first", other.join(", "), store::source_label(if source == "vcd" { "vcenter" } else { "vcd" })));
+            return err(StatusCode::CONFLICT, format!("schedule(s) {} use '{name}' for {}: change or delete them first", schedule_names(&other), store::source_label(&other[0].1)));
         }
     }
     Ok(Json(json!(store::save_input(&app.cfg, &name, &f.bytes, replace, source)?)))
@@ -581,7 +585,7 @@ struct SourceReq {
     source: String,
 }
 
-/// Changes what a list holds (vCenter Servers or Cloud Director sites).
+/// Changes what a list holds (vCenter Servers, Cloud Director sites or VCF Operations).
 async fn set_input_source(State(app): State<S>, UrlPath(name): UrlPath<String>, Json(q): Json<SourceReq>) -> R<Json<Value>> {
     store::named(&app.cfg.inputs(), &name, "csv").map_err(|e| ApiError(StatusCode::NOT_FOUND, format!("{e:#}")))?;
     let source = store::source_name(&q.source).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
@@ -590,7 +594,7 @@ async fn set_input_source(State(app): State<S>, UrlPath(name): UrlPath<String>, 
     }
     let other = schedules_with_other_source(&app, &name, source);
     if !other.is_empty() {
-        return err(StatusCode::CONFLICT, format!("schedule(s) {} use this list as it is: change or delete them first", other.join(", ")));
+        return err(StatusCode::CONFLICT, format!("schedule(s) {} use this list as it is: change or delete them first", schedule_names(&other)));
     }
     store::set_list_source(&app.cfg, &name, source)?;
     Ok(Json(json!({"name": name, "source": source})))
@@ -622,7 +626,11 @@ struct TemplateQ {
 }
 
 async fn template(Query(q): Query<TemplateQ>) -> Response {
-    let (name, body) = if q.source == "vcd" { ("vcd-template.csv", crate::input::VCD_TEMPLATE) } else { ("vcenters-template.csv", crate::input::TEMPLATE) };
+    let (name, body) = match q.source.as_str() {
+        "vcd" => ("vcd-template.csv", crate::input::VCD_TEMPLATE),
+        "vcfops" => ("vcfops-template.csv", crate::input::VCFOPS_TEMPLATE),
+        _ => ("vcenters-template.csv", crate::input::TEMPLATE),
+    };
     Response::builder()
         .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
         .header(header::CONTENT_DISPOSITION, attachment(name))
@@ -869,7 +877,8 @@ async fn layout() -> Json<Value> {
     };
     let sheets: Vec<Value> = schema::ALL.iter().map(|s| json!({"sheet": s.name(), "columns": schema::headers(*s, &d)})).collect();
     let vcd: Vec<Value> = crate::vcd::sheets::layout().into_iter().map(|(n, h)| json!({"sheet": n, "columns": h})).collect();
-    Json(json!({"product": schema::PRODUCT, "sheets": sheets, "vcd_sheets": vcd}))
+    let vcfops: Vec<Value> = crate::vcfops::sheets::layout().into_iter().map(|(n, h)| json!({"sheet": n, "columns": h})).collect();
+    Json(json!({"product": schema::PRODUCT, "sheets": sheets, "vcd_sheets": vcd, "vcfops_sheets": vcfops}))
 }
 
 // ------------------------------------------------------------------ web certificate

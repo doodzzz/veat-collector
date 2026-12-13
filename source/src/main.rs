@@ -13,6 +13,7 @@ mod gpu;
 mod health;
 mod hostrows;
 mod input;
+mod jsheet;
 mod inv;
 mod invrows;
 mod log;
@@ -23,6 +24,7 @@ mod tags;
 mod upload;
 mod util;
 mod vcd;
+mod vcfops;
 mod vim;
 mod vmrows;
 mod wcp;
@@ -44,6 +46,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // parsed once at start-up
 enum Cmd {
     /// Collect every vCenter in the CSV (up to --parallel at the same time)
     Collect(CollectArgs),
@@ -63,7 +66,8 @@ enum Cmd {
     Template,
     /// Print the workbook layout (sheets and columns) the collector writes
     Layout {
-        /// vcenter (the vCenter workbook) or vcd (the Cloud Director workbook)
+        /// vcenter (the vCenter workbook), vcd (the Cloud Director workbook) or vcfops (the VCF
+        /// Operations workbook)
         #[arg(long, value_enum, default_value_t = collect::Source::Vcenter)]
         source: collect::Source,
     },
@@ -126,7 +130,8 @@ struct CheckArgs {
     /// CSV with columns fqdn, ip, username, password [, port]
     #[arg(short, long)]
     input: PathBuf,
-    /// What the list points at: vcenter or vcd (VMware Cloud Director, user@System)
+    /// What the list points at: vcenter, vcd (VMware Cloud Director, user@System) or vcfops
+    /// (VCF Operations 9.1+)
     #[arg(long, value_enum, default_value_t = collect::Source::Vcenter)]
     source: collect::Source,
     #[command(flatten)]
@@ -144,8 +149,9 @@ struct CollectArgs {
     /// CSV with columns fqdn, ip, username, password [, port]
     #[arg(short, long)]
     input: PathBuf,
-    /// What the list points at: vcenter (vCenter workbook) or vcd (VMware Cloud Director with a
-    /// provider account user@System; Cloud Director workbook)
+    /// What the list points at: vcenter (vCenter workbook), vcd (VMware Cloud Director with a
+    /// provider account user@System; Cloud Director workbook) or vcfops (VCF Operations 9.1 or
+    /// later; VCF Operations workbook)
     #[arg(long, value_enum, default_value_t = collect::Source::Vcenter)]
     source: collect::Source,
     /// Output directory (one sub-directory per vCenter)
@@ -208,6 +214,12 @@ struct CollectArgs {
     /// Health threshold: VMs per datastore
     #[arg(long, default_value_t = defaults::HEALTH_VMS_PER_DATASTORE)]
     health_vms_per_datastore: i64,
+    /// VCF Operations: report certificates expiring within this many days
+    #[arg(long, default_value_t = defaults::CERT_WARN_DAYS, value_parser = clap::value_parser!(u32).range(1..=3650))]
+    cert_warn_days: u32,
+    /// VCF Operations: report passwords expiring within this many days
+    #[arg(long, default_value_t = defaults::PASSWORD_WARN_DAYS, value_parser = clap::value_parser!(u32).range(1..=3650))]
+    password_warn_days: u32,
     /// After each vCenter, upload its collection (one ZIP) to this destination; repeatable
     #[arg(long, value_name = "NAME")]
     upload: Vec<String>,
@@ -280,6 +292,14 @@ async fn real_main(cli: Cli) -> Result<i32> {
             print!("{}", input::TEMPLATE);
             Ok(0)
         }
+        Cmd::Layout { source: collect::Source::Vcfops } => {
+            let sheets = vcfops::sheets::layout();
+            println!("{} VCF Operations workbook layout ({} sheets)\n", schema::PRODUCT, sheets.len());
+            for (name, h) in sheets {
+                println!("{name} ({} columns): {}\n", h.len(), h.join(" | "));
+            }
+            Ok(0)
+        }
         Cmd::Layout { source: collect::Source::Vcd } => {
             let sheets = vcd::sheets::layout();
             println!("{} Cloud Director workbook layout ({} sheets)\n", schema::PRODUCT, sheets.len());
@@ -328,7 +348,11 @@ async fn real_main(cli: Cli) -> Result<i32> {
 fn print_summary(rows: &[collect::Outcome], heading: &str) {
     let w = rows.iter().map(|r| r.vcenter.len()).max().unwrap_or(7).max(heading.len());
     println!();
-    println!("{:<w$}  {:<16}  {:>6}  {:>5}  {:>7}  MESSAGE", heading, "STATUS", "VMS", "HOSTS", "SECONDS");
+    // VCF Operations has no VMs to count: its columns are instances and certificates
+    let ops = heading == "VCF OPERATIONS";
+    let (c1, c2) = if ops { ("INSTANCES", "CERTS") } else { ("VMS", "HOSTS") };
+    let (w1, w2) = (c1.len().max(6), c2.len().max(5));
+    println!("{:<w$}  {:<16}  {:>w1$}  {:>w2$}  {:>7}  MESSAGE", heading, "STATUS", c1, c2, "SECONDS");
     for r in rows {
         let msg = if r.status == "failed" {
             r.message.clone()
@@ -337,7 +361,8 @@ fn print_summary(rows: &[collect::Outcome], heading: &str) {
         } else {
             r.export.clone().or(r.csv_dir.clone()).unwrap_or_default()
         };
-        println!("{:<w$}  {:<16}  {:>6}  {:>5}  {:>7.1}  {}", r.vcenter, r.status, r.vms, r.hosts, r.seconds, msg);
+        let (v1, v2) = if ops { (r.instances, r.certificates) } else { (r.vms, r.hosts) };
+        println!("{:<w$}  {:<16}  {:>w1$}  {:>w2$}  {:>7.1}  {}", r.vcenter, r.status, v1, v2, r.seconds, msg);
     }
 }
 
@@ -354,6 +379,11 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
     for w in &warnings {
         eprintln!("warning: {w}");
     }
+    events::set_stop_note(match a.source {
+        collect::Source::Vcenter => "stopping: finishing open requests and logging out of every vCenter (send the signal again to exit at once)",
+        collect::Source::Vcd => "stopping: finishing open requests and logging out of every Cloud Director (send the signal again to exit at once)",
+        collect::Source::Vcfops => "stopping: finishing open requests and logging out of every VCF Operations (send the signal again to exit at once)",
+    });
     if a.parallel == 0 || a.parallel > 50 {
         bail!("--parallel must be between 1 and 50");
     }
@@ -423,6 +453,8 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         },
         vm_batch: a.vm_batch.clamp(1, 1000),
         vm_parallel: a.vm_parallel.clamp(1, 16),
+        cert_warn_days: a.cert_warn_days,
+        password_warn_days: a.password_warn_days,
         quiet: a.quiet || a.events,
     });
     let started = Instant::now();
@@ -435,8 +467,11 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         "anonymized": anon.is_some(),
         "timezone": util::zone_label(),
     }));
-    let vcd = a.source == collect::Source::Vcd;
-    let kind = if vcd { "Cloud Director site(s)" } else { "vCenter(s)" };
+    let kind = match a.source {
+        collect::Source::Vcd => "Cloud Director site(s)",
+        collect::Source::Vcfops => "VCF Operations",
+        collect::Source::Vcenter => "vCenter(s)",
+    };
     say!(
         "VEAT Collector {}: {} {kind}, up to {} at a time -> {}{}",
         env!("CARGO_PKG_VERSION"),
@@ -562,7 +597,11 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         "retention_failed": retention_failed,
     }));
     if !events::on() {
-        print_summary(&results, if vcd { "CLOUD DIRECTOR" } else { "VCENTER" });
+        print_summary(&results, match a.source {
+            collect::Source::Vcd => "CLOUD DIRECTOR",
+            collect::Source::Vcfops => "VCF OPERATIONS",
+            collect::Source::Vcenter => "VCENTER",
+        });
         println!(
             "\n{} of {} {kind} collected in {:.1}s{}; summary: {}",
             ok,
@@ -603,6 +642,9 @@ async fn check(a: CheckArgs) -> Result<i32> {
             let host = t.host();
             let res: Result<String> = async {
                 let http = vim::build_http(&host, t.port, t.ip, &tls, timeout)?;
+                if source == collect::Source::Vcfops {
+                    return vcfops::check(&t, &http, log.clone()).await;
+                }
                 if source == collect::Source::Vcd {
                     return vcd::check(&t, &http, log.clone()).await;
                 }

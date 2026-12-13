@@ -66,9 +66,13 @@ pub struct VcSummary {
     pub hosts: u64,
     pub message: String,
     pub anonymized: bool,
-    /// "vcd" for a Cloud Director folder.
+    /// "vcd" for a Cloud Director folder, "vcfops" for a VCF Operations folder.
     pub source: String,
     pub orgs: u64,
+    pub instances: u64,
+    pub domains: u64,
+    pub certificates: u64,
+    pub passwords: u64,
 }
 
 fn mtime(m: &std::fs::Metadata) -> i64 {
@@ -99,6 +103,7 @@ pub fn stamp_of(name: &str) -> Option<&str> {
     let rest = name
         .strip_prefix(crate::schema::export_prefix().as_str())
         .or_else(|| name.strip_prefix(crate::schema::vcd_export_prefix().as_str()))
+        .or_else(|| name.strip_prefix(crate::schema::vcfops_export_prefix().as_str()))
         .or_else(|| name.strip_prefix(LEGACY_PREFIX))?;
     let body = rest.strip_suffix(".xlsx").or_else(|| rest.strip_suffix("_csv"))?;
     if body.len() < 19 || !body.is_char_boundary(body.len() - 19) {
@@ -150,6 +155,10 @@ fn vc_summary(p: &Path) -> VcSummary {
         s.anonymized = v["anonymized"].as_bool().unwrap_or(false);
         s.source = v["source"].as_str().unwrap_or("").to_string();
         s.orgs = v["orgs"].as_u64().unwrap_or(0);
+        s.instances = v["instances"].as_u64().unwrap_or(0);
+        s.domains = v["domains"].as_u64().unwrap_or(0);
+        s.certificates = v["certificates"].as_u64().unwrap_or(0);
+        s.passwords = v["passwords"].as_u64().unwrap_or(0);
     }
     s
 }
@@ -487,6 +496,7 @@ mod tests {
         assert_eq!(stamp_of("VEAT-Collector_export_all_vc01.example.local_2026-12-10_09.00.00.xlsx"), Some("2026-12-10_09.00.00"));
         assert_eq!(stamp_of("VEAT-Collector_export_all_vc01.example.local_8443_2026-12-10_09.00.00_csv"), Some("2026-12-10_09.00.00"));
         assert_eq!(stamp_of("VEAT-Collector_vcd_export_vcd.example.local_2026-12-10_09.00.00.xlsx"), Some("2026-12-10_09.00.00"));
+        assert_eq!(stamp_of("VEAT-Collector_vcfops_export_ops.example.local_2026-12-13_09.00.00.xlsx"), Some("2026-12-13_09.00.00"));
         assert_eq!(stamp_of("VEAT-Collector_export_all_vc012026-12-10_09.00.00.xlsx"), None);
         assert_eq!(stamp_of("VEAT-Collector_export_all_vc01_2026-12-10_09.00.00.xlsx.partial"), None);
         assert_eq!(stamp_of("VEAT-Collector_export_all_vc01_2026-12-10_09.00.00_csv.partial"), None);

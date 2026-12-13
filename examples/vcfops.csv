@@ -1,0 +1,6 @@
+# VEAT Collector VCF Operations list (keep this file private: chmod 600)
+# collect with --source vcfops; VCF Operations 9.1 or later, port 443
+# username: a local VCF Operations account, or SOURCE\user for an account of an authentication source
+fqdn,ip,username,password
+vcfops01.example.local,10.0.0.30,svc-veat,ChangeMe!
+vcfops02.example.local,,vIDMAuthSource\svc-veat@example.local,ChangeMe!

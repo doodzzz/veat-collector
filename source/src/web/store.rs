@@ -61,7 +61,8 @@ pub fn named(dir: &Path, name: &str, ext: &str) -> Result<PathBuf> {
 #[derive(Serialize)]
 pub struct InputInfo {
     pub name: String,
-    /// What the list holds: `vcenter` (vCenter Servers) or `vcd` (Cloud Director sites).
+    /// What the list holds: `vcenter` (vCenter Servers), `vcd` (Cloud Director sites) or
+    /// `vcfops` (VCF Operations).
     pub source: String,
     pub vcenters: usize,
     pub size: u64,
@@ -79,17 +80,32 @@ pub struct InputRow {
     pub password: &'static str,
 }
 
-/// Normalised source name of a list: `vcenter` or `vcd`.
+/// Normalised source name of a list: `vcenter`, `vcd` or `vcfops`.
 pub fn source_name(s: &str) -> Result<&'static str> {
     match s.trim() {
         "" | "vcenter" => Ok("vcenter"),
         "vcd" => Ok("vcd"),
-        x => bail!("unknown source '{x}' (vcenter or vcd)"),
+        "vcfops" => Ok("vcfops"),
+        x => bail!("unknown source '{x}' (vcenter, vcd or vcfops)"),
     }
 }
 
+/// What a list of this source holds, in words.
 pub fn source_label(s: &str) -> &'static str {
-    if s == "vcd" { "Cloud Director sites" } else { "vCenter Servers" }
+    match s {
+        "vcd" => "Cloud Director sites",
+        "vcfops" => "VCF Operations instances",
+        _ => "vCenter Servers",
+    }
+}
+
+/// The product a source points at.
+pub fn source_product(s: &str) -> &'static str {
+    match s {
+        "vcd" => "VMware Cloud Director",
+        "vcfops" => "VCF Operations",
+        _ => "vCenter Server",
+    }
 }
 
 static SOURCES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -137,7 +153,7 @@ pub fn require_source(cfg: &WebConfig, name: &str, source: &str) -> Result<()> {
         bail!(
             "the list '{name}' holds {}: choose {} as the source, or change the list on the Data Sources page",
             source_label(&have),
-            if have == "vcd" { "VMware Cloud Director" } else { "vCenter Server" }
+            source_product(&have)
         );
     }
     Ok(())
@@ -349,5 +365,29 @@ mod tests {
         assert_eq!(safe_name("../../etc/passwd", "csv").unwrap(), "passwd.csv");
         assert!(safe_name("...", "csv").is_err());
         assert_eq!(safe_name("vmca.pem", "pem").unwrap(), "vmca.pem");
+    }
+
+    #[test]
+    fn sources_and_templates() {
+        assert_eq!(source_name("").unwrap(), "vcenter");
+        assert_eq!(source_name(" vcfops ").unwrap(), "vcfops");
+        assert!(source_name("nsx").is_err());
+        assert_eq!(source_label("vcfops"), "VCF Operations instances");
+        assert_eq!(source_product("vcd"), "VMware Cloud Director");
+        // the templates the web service hands out match the files installed with the release
+        // and load with the collector's own rules
+        let dir = std::env::temp_dir().join(format!("veatc-tpl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (body, file, rows) in [(input::TEMPLATE, "vcenters.csv", 2), (input::VCD_TEMPLATE, "vcd.csv", 1), (input::VCFOPS_TEMPLATE, "vcfops.csv", 2)] {
+            let shipped = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(file)).unwrap();
+            assert_eq!(shipped, body, "examples/{file} differs from its template");
+            let p = dir.join(file);
+            std::fs::write(&p, body).unwrap();
+            assert_eq!(input::load(&p).unwrap().0.len(), rows, "{file}");
+        }
+        let p = dir.join("vcfops.csv");
+        let (t, _) = input::load(&p).unwrap();
+        assert_eq!(t[1].username, "vIDMAuthSource\\svc-veat@example.local");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

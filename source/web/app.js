@@ -42,9 +42,18 @@ function fmtTime(unix) {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
-const SOURCES = [['vcenter', 'vCenter Server'], ['vcd', 'VMware Cloud Director']];
-const srcLabel = (s) => (s === 'vcd' ? '<span class="label label-blue">Cloud Director</span>' : '<span class="label">vCenter</span>');
-const srcCount = (n, s) => plural(n, s === 'vcd' ? 'Cloud Director' : 'vCenter');
+const SOURCES = [['vcenter', 'vCenter Server'], ['vcd', 'VMware Cloud Director'], ['vcfops', 'VCF Operations']];
+/** Short name of what a source points at: vCenter, Cloud Director or VCF Operations. */
+const srcShort = (s) => ({ vcd: 'Cloud Director', vcfops: 'VCF Operations' }[s] || 'vCenter');
+/** What a list of this source holds, in words. */
+const srcHolds = (s) => ({ vcd: 'VMware Cloud Director sites', vcfops: 'VCF Operations instances' }[s] || 'vCenter Servers');
+const SRC_LISTS = [['vcenter', 'vCenter Servers'], ['vcd', 'VMware Cloud Director sites'], ['vcfops', 'VCF Operations instances']];
+const srcChip = (s) => ({ vcd: '<span class="label label-blue">Cloud Director</span>', vcfops: '<span class="label label-light-blue">VCF Operations</span>' }[s] || '');
+const srcLabel = (s) => srcChip(s) || '<span class="label">vCenter</span>';
+const srcCount = (n, s) => (s === 'vcfops' ? `${n} VCF Operations` : plural(n, srcShort(s)));
+/** Counts shown for a collected folder on the Exports page. */
+const folderCounts = (v) => (v.source === 'vcd' ? `${plural(v.orgs, 'organization')} · ${v.vms} VMs`
+  : v.source === 'vcfops' ? `${plural(v.instances, 'instance')} · ${plural(v.domains, 'domain')}` : `${v.vms} VMs · ${v.hosts} hosts`);
 function fmtStamp(st) { return st ? st.replace('_', ' ').replace(/\./g, ':') : ''; }
 function fmtSize(b) {
   if (b == null) return '';
@@ -213,7 +222,7 @@ function shell(locked) {
     </header>
     <div class="content-container">
       ${locked ? '' : `<nav class="clr-vertical-nav v-nav" aria-label="Main"><div class="nav-content">${NAV.map((n) => n.length === 1 ? `<div class="nav-section">${esc(n[0])}</div>` : `<a class="nav-link" href="${n[0]}">${ic(n[1])}<span class="nav-text">${esc(n[2])}</span></a>`).join('')}
-        <div class="nav-foot">Workbook: ${esc(m.sheets || '')} sheets${m.vcd_sheets ? `<br>Cloud Director: ${esc(m.vcd_sheets)} sheets` : ''}<br>Data: ${esc(m.data_dir || '')}</div></div></nav>`}
+        <div class="nav-foot">Workbook: ${esc(m.sheets || '')} sheets${m.vcd_sheets ? `<br>Cloud Director: ${esc(m.vcd_sheets)} sheets` : ''}${m.vcfops_sheets ? `<br>VCF Operations: ${esc(m.vcfops_sheets)} sheets` : ''}<br>Data: ${esc(m.data_dir || '')}</div></div></nav>`}
       <main class="content-area" id="page" tabindex="-1"></main>
     </div>
   </div>`;
@@ -386,16 +395,21 @@ async function pageExports(el) {
       const v = await api('GET', `/api/files/view?path=${enc((d.path ? d.path + '/' : '') + 'collection-summary.json')}`);
       const s = JSON.parse(v.text);
       const isVcd = s.source === 'vcd';
-      if (isVcd) folderKind = 'Cloud Director';
+      const isOps = s.source === 'vcfops';
+      folderKind = srcShort(s.source);
+      const due = (n, m) => (n || m ? `<div class="muted small">${n ? `<span class="bad-text">${n} expired</span>` : ''}${n && m ? ' · ' : ''}${m ? `<span class="warn-text">${m} expiring</span>` : ''}</div>` : '');
       summary = `<div class="stat-row">
         <div class="stat"><div class="k">Last collection</div><div class="v sm">${statusHtml(s.status)}</div></div>
         ${isVcd ? `<div class="stat"><div class="k">Organizations / org VDCs</div><div class="v">${s.orgs ?? 0} / ${s.vdcs ?? 0}</div></div>` : ''}
-        <div class="stat"><div class="k">VMs</div><div class="v">${s.vms ?? ''}</div></div>
-        <div class="stat"><div class="k">Hosts</div><div class="v">${s.hosts ?? ''}</div></div>
-        ${s.gpus != null && !isVcd ? `<div class="stat"><div class="k">GPUs</div><div class="v">${s.gpus}</div></div>` : ''}
-        ${isVcd ? '' : `<div class="stat"><div class="k">Clusters / datastores</div><div class="v">${s.clusters ?? ''} / ${s.datastores ?? ''}</div></div>`}
+        ${isOps ? `<div class="stat"><div class="k">VCF instances / domains</div><div class="v">${s.instances ?? 0} / ${s.domains ?? 0}</div></div>
+        <div class="stat"><div class="k">Certificates</div><div class="v">${s.certificates ?? 0}</div>${due(s.certificates_expired, s.certificates_expiring)}</div>
+        <div class="stat"><div class="k">Password accounts</div><div class="v">${s.passwords ?? 0}</div>${due(s.passwords_expired, s.passwords_expiring)}</div>
+        <div class="stat"><div class="k">ESX hosts</div><div class="v">${s.hosts ?? 0}</div></div>` : `<div class="stat"><div class="k">VMs</div><div class="v">${s.vms ?? ''}</div></div>
+        <div class="stat"><div class="k">Hosts</div><div class="v">${s.hosts ?? ''}</div></div>`}
+        ${s.gpus != null && !isVcd && !isOps ? `<div class="stat"><div class="k">GPUs</div><div class="v">${s.gpus}</div></div>` : ''}
+        ${isVcd || isOps ? '' : `<div class="stat"><div class="k">Clusters / datastores</div><div class="v">${s.clusters ?? ''} / ${s.datastores ?? ''}</div></div>`}
         <div class="stat"><div class="k">Duration</div><div class="v">${fmtDur(s.seconds)}</div></div>
-        <div class="stat wide"><div class="k">${isVcd ? 'Cloud Director' : 'vCenter'}</div><div class="v sm">${esc(s.vcenter_version || s.vcenter || '')}<div class="muted small">${esc(s.user || '')}${s.read_only === true ? ' · Read-only role' : ''}${s.anonymized ? ' · anonymized' : ''}</div></div></div>
+        <div class="stat wide"><div class="k">${folderKind}</div><div class="v sm">${esc(s.vcenter_version || s.vcenter || '')}<div class="muted small">${esc(s.user || '')}${s.read_only === true ? ' · Read-only role' : ''}${s.anonymized ? ' · anonymized' : ''}</div></div></div>
       </div>${s.status === 'failed' ? alertBox('error', esc(s.message)) : ''}${(s.warnings || []).length ? alertBox('warn', `${plural(s.warnings.length, 'warning')}: ${s.warnings.map(esc).join('<br>')}`) : ''}`;
     } catch (e) { /* no summary */ }
   }
@@ -406,8 +420,8 @@ async function pageExports(el) {
       name = `<a href="#/exports?path=${p}">${esc(e.name)}</a>`;
       if (e.vcenter) {
         const v = e.vcenter;
-        info = `${v.status ? statusHtml(v.status) : ''}${v.source === 'vcd' ? ' <span class="label label-blue">Cloud Director</span>' : ''}<div class="muted small">${plural(v.exports, 'export')}${v.latest ? `, latest ${esc(fmtStamp(v.latest))}` : ''}${v.anonymized ? ' · anonymized' : ''}</div>`;
-        act = `${v.latest ? dl(`/api/files/latest?path=${p}`, 'Latest') : ''}${dl(`/api/files/zip?path=${p}`, 'All (ZIP)')}${v.latest ? `<button class="btn btn-sm btn-link" data-up="${esc(e.path)}">${ic('upload-cloud')}Upload</button>` : ''}<button class="btn btn-sm btn-link" data-delvc="${esc(e.path)}" data-n="${v.exports}" data-kind="${v.source === 'vcd' ? 'Cloud Director' : 'vCenter'}">${ic('trash')}Delete</button>`;
+        info = `${v.status ? statusHtml(v.status) : ''}${srcChip(v.source) ? ` ${srcChip(v.source)}` : ''}<div class="muted small">${plural(v.exports, 'export')}${v.latest ? `, latest ${esc(fmtStamp(v.latest))}` : ''}${v.anonymized ? ' · anonymized' : ''}</div>`;
+        act = `${v.latest ? dl(`/api/files/latest?path=${p}`, 'Latest') : ''}${dl(`/api/files/zip?path=${p}`, 'All (ZIP)')}${v.latest ? `<button class="btn btn-sm btn-link" data-up="${esc(e.path)}">${ic('upload-cloud')}Upload</button>` : ''}<button class="btn btn-sm btn-link" data-delvc="${esc(e.path)}" data-n="${v.exports}" data-kind="${srcShort(v.source)}">${ic('trash')}Delete</button>`;
       } else {
         info = `<span class="muted">${e.kind === 'csvdir' ? 'CSV files' : 'Folder'}${e.items != null ? ` · ${plural(e.items, 'item')}` : ''}</span>`;
         act = `${dl(`/api/files/zip?path=${p}`, 'ZIP')}${canDelete && e.stamp ? `<button class="btn btn-sm btn-link" data-delst="${esc(e.stamp)}">${ic('trash')}Delete</button>` : ''}`;
@@ -417,9 +431,9 @@ async function pageExports(el) {
       info = `<span class="muted">${{ xlsx: 'Export workbook', csv: 'CSV', log: 'Debug log', json: 'Collection summary' }[e.kind] || 'File'}</span>`;
       act = `${['log', 'json', 'csv'].includes(e.kind) ? `<button class="btn btn-sm btn-link" data-view="${esc(e.path)}">${ic('eye')}View</button>` : ''}${dl(`/api/files/download?path=${p}`, 'Download')}${canDelete && e.stamp ? `<button class="btn btn-sm btn-link" data-delst="${esc(e.stamp)}">${ic('trash')}Delete</button>` : ''}`;
     }
-    return `<tr class="${e.name === latestStamp ? 'latest' : ''}"><td><div class="name-cell">${kindIcon(e)}${name}</div></td><td>${info}</td><td class="nowrap">${e.dir ? (e.vcenter ? (e.vcenter.source === 'vcd' ? `${plural(e.vcenter.orgs, 'organization')} · ${e.vcenter.vms} VMs` : `${e.vcenter.vms} VMs · ${e.vcenter.hosts} hosts`) : '') : fmtSize(e.size)}</td><td class="nowrap">${fmtTime(e.modified)}</td><td class="act">${act}</td></tr>`;
+    return `<tr class="${e.name === latestStamp ? 'latest' : ''}"><td><div class="name-cell">${kindIcon(e)}${name}</div></td><td>${info}</td><td class="nowrap">${e.dir ? (e.vcenter ? folderCounts(e.vcenter) : '') : fmtSize(e.size)}</td><td class="nowrap">${fmtTime(e.modified)}</td><td class="act">${act}</td></tr>`;
   }).join('');
-  el.innerHTML = `${head(d.is_vcenter ? d.crumbs[d.crumbs.length - 1].name : 'Exports', d.is_vcenter ? `Exports of this ${folderKind}. The newest workbook is marked Latest.` : 'Everything collected, one folder per vCenter or Cloud Director. Download a single file or a folder as ZIP. The collector summary of each run is under <a href="#/logs">Logs</a>.', actions.replace('Delete vCenter', `Delete ${folderKind}`))}
+  el.innerHTML = `${head(d.is_vcenter ? d.crumbs[d.crumbs.length - 1].name : 'Exports', d.is_vcenter ? `Exports of this ${folderKind}. The newest workbook is marked Latest.` : 'Everything collected, one folder per vCenter, Cloud Director or VCF Operations. Download a single file or a folder as ZIP. The collector summary of each run is under <a href="#/logs">Logs</a>.', actions.replace('Delete vCenter', `Delete ${folderKind}`))}
     ${crumbs}${summary}
     ${d.entries.length ? `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>Name</th><th>Status / type</th><th>Size</th><th>Modified</th><th class="right">Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`
       : emptyBox('folder', d.path ? 'This folder is empty.' : 'Nothing collected yet.', d.path ? '' : '<p><a class="btn btn-primary" href="#/collect">Start a collection</a></p>')}`;
@@ -463,9 +477,9 @@ async function pageLogs(el) {
     <td class="nowrap">${x.ok ? `<span class="st ok">${ic('success-standard')}${x.ok} collected</span>` : ''}${x.failed ? ` <span class="st bad">${ic('error-standard')}${x.failed} failed</span>` : ''}${!x.ok && !x.failed ? '<span class="muted">empty</span>' : ''}</td>
     <td class="nowrap">${fmtSize(x.size)}</td>
     <td class="act"><button class="btn btn-sm btn-link" data-view="${esc(x.path)}">${ic('eye')}View</button>${dl(`/api/files/download?path=${enc(x.path)}`, 'Download')}<button class="btn btn-sm btn-link" data-dellog="${esc(x.path)}">${ic('trash')}Delete</button></td></tr>`).join('');
-  el.innerHTML = `${head('Logs', 'Collector summaries: every collection writes one CSV file with a line per vCenter or Cloud Director (status, counts, duration, the export and debug log it wrote, and the error if any). Deleting a summary does not touch the exports or their debug logs.',
+  el.innerHTML = `${head('Logs', 'Collector summaries: every collection writes one CSV file with a line per vCenter, Cloud Director or VCF Operations (status, counts, duration, the export and debug log it wrote, and the error if any). Deleting a summary does not touch the exports or their debug logs.',
     `${list.length ? `<button class="btn btn-danger-outline" id="del-all">${ic('trash')}Delete all summaries</button>` : ''}<button class="btn btn-outline btn-icon" id="refresh" title="Refresh">${ic('refresh')}</button>`)}
-    ${list.length ? `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>Run</th><th>Output folder</th><th>vCenters / Cloud Directors</th><th>Result</th><th>Size</th><th class="right">Actions</th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${list.length ? `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>Run</th><th>Output folder</th><th>Servers</th><th>Result</th><th>Size</th><th class="right">Actions</th></tr></thead><tbody>${rows}</tbody></table></div>
       <p class="muted small mt-10">${plural(list.length, 'summary', 'summaries')}, ${fmtSize(d.size)}.</p>`
       : emptyBox('details', 'No collector summaries yet.', '<p class="muted">Each collection writes one when it finishes.</p>')}`;
   $('#refresh', el).onclick = () => route();
@@ -521,7 +535,7 @@ function runSummary(r) {
   if (r.cancelled) parts.push(`${r.cancelled} stopped`);
   if (r.uploaded || r.upload_failed) parts.push(`${r.uploaded || 0} uploaded${r.upload_failed ? `, ${r.upload_failed} upload(s) failed` : ''}`);
   if (r.pruned) parts.push(`${r.pruned} older deleted`);
-  if (r.retention_failed) parts.push(`retention failed for ${plural(r.retention_failed, 'vCenter')}`);
+  if (r.retention_failed) parts.push(`retention failed for ${plural(r.retention_failed, 'server')}`);
   return parts.join(', ');
 }
 
@@ -576,7 +590,7 @@ async function pageRuns(el) {
   const runs = await api('GET', '/api/runs');
   const rows = runs.map((r) => `<tr><td><a href="#/runs/${esc(r.id)}">${esc(fmtTime(r.created))}</a><div class="muted small mono">${esc(r.id)}</div></td>
     <td>${KIND[r.kind] || esc(r.kind)}${r.anonymized ? ' <span class="label label-purple">anonymized</span>' : ''}${r.schedule_name ? ` <a class="label lbl-ic" href="#/schedules" title="Started by this schedule">${ic('calendar')}<span>${esc(r.schedule_name)}</span></a>` : ''}</td>
-    <td>${r.kind === 'upload' ? esc((r.options?.paths || []).map((x) => x === '.' ? 'all exports' : x).join(', ')) : esc(r.input)}</td><td>${statusHtml(r.status)}</td><td>${esc(runSummary(r))}</td><td class="nowrap">${r.finished ? fmtDur(r.seconds) : ''}</td>
+    <td>${r.kind === 'upload' ? esc((r.options?.paths || []).map((x) => x === '.' ? 'all exports' : x).join(', ')) : `${esc(r.input)}${srcChip(r.options?.source) ? ` ${srcChip(r.options.source)}` : ''}`}</td><td>${statusHtml(r.status)}</td><td>${esc(runSummary(r))}</td><td class="nowrap">${r.finished ? fmtDur(r.seconds) : ''}</td>
     <td class="act">${['running', 'starting', 'stopping'].includes(r.status) ? `<button class="btn btn-sm btn-link" data-stop="${esc(r.id)}">${ic('stop')}Stop</button>` : `<button class="btn btn-sm btn-link" data-del="${esc(r.id)}">${ic('trash')}Remove</button>`}</td></tr>`).join('');
   el.innerHTML = `${head('Runs', 'Collections, connection tests and uploads started from this page or by a schedule. Removing a run here keeps its exported files.', `<a class="btn btn-primary" href="#/collect">${ic('play')}New collection</a><button class="btn btn-outline btn-icon" id="refresh" title="Refresh">${ic('refresh')}</button>`)}
     ${runs.length ? `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>Started</th><th>Type</th><th>List / folders</th><th>Status</th><th>Result</th><th>Duration</th><th class="right"></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyBox('history', 'No runs yet.', '<p><a class="btn btn-primary" href="#/collect">Start a collection</a></p>')}`;
@@ -631,13 +645,15 @@ async function pageRun(el, id) {
       `<span class="label">time zone: ${esc(r.timezone || 'local')}</span>`, `<span class="label">${esc(o.parallel)} at a time</span>`,
       (o.upload || []).length ? `<span class="label lbl-ic label-info">${ic('upload-cloud')}<span>upload to ${plural(o.upload.length, 'destination')}</span></span>` : '',
       o.keep > 0 ? `<span class="label lbl-ic">${ic('history')}<span>keeps the newest ${esc(o.keep)}</span></span>` : '',
-      o.source === 'vcd' ? '<span class="label label-blue">Cloud Director</span>' : '',
+      srcChip(o.source),
+      o.source === 'vcfops' && Number(o.cert_warn_days ?? 30) !== 30 ? `<span class="label">certificates: ${esc(o.cert_warn_days)} days</span>` : '',
+      o.source === 'vcfops' && Number(o.password_warn_days ?? 14) !== 14 ? `<span class="label">passwords: ${esc(o.password_warn_days)} days</span>` : '',
     ].join('') : '';
     const col = r.kind === 'collect';
     const upl = r.kind === 'upload' || (o.upload || []).length > 0;
     const isUp = r.kind === 'upload';
     const rows = r.vcenters.map((v) => `<tr><td><div class="name-cell">${ic(isUp ? 'folder' : 'network-globe')}<span class="nm">${esc(v.vc)}</span></div>${v.version ? `<div class="muted small">${esc(v.version)}</div>` : ''}</td>
-      <td>${vcProgress(v, r.kind)}</td>${col ? `<td class="nowrap">${v.vms || v.hosts ? `${v.vms} VMs · ${v.hosts} hosts` : ''}</td><td class="nowrap">${v.seconds ? fmtDur(v.seconds) : ''}</td>` : ''}
+      <td>${vcProgress(v, r.kind)}</td>${col ? `<td class="nowrap">${o.source === 'vcfops' ? (v.instances || v.certificates ? `${plural(v.instances, 'instance')} · ${plural(v.certificates, 'certificate')}` : '') : (v.vms || v.hosts ? `${v.vms} VMs · ${v.hosts} hosts` : '')}</td><td class="nowrap">${v.seconds ? fmtDur(v.seconds) : ''}</td>` : ''}
       ${upl ? `<td>${uploadChips(v.uploads)}${uploadErrors(v.uploads)}</td>` : ''}
       ${isUp ? '' : `<td>${esc(v.message)}${v.warnings?.length ? `<div class="small warn-text">${plural(v.warnings.length, 'warning')}: ${esc(v.warnings[0])}${v.warnings.length > 1 ? ' …' : ''}</div>` : ''}${retentionHtml(v.retention)}</td>`}
       ${col || isUp ? `<td class="act">${v.export ? dl(`/api/files/download?path=${enc(v.export)}`, 'Workbook') : ''}${v.folder ? `<a class="btn btn-sm btn-link" href="#/exports?path=${enc(v.folder)}">${ic('folder-open')}Folder</a>` : ''}</td>` : ''}</tr>`).join('');
@@ -655,7 +671,7 @@ async function pageRun(el, id) {
         ${col && o.keep > 0 ? `<div class="stat"><div class="k">Older deleted</div><div class="v">${r.vcenters.reduce((a, v) => a + (v.retention?.deleted?.length || 0), 0)}</div></div>` : ''}</div>
       ${r.message ? alertBox(r.status === 'failed' || r.status === 'interrupted' ? 'error' : 'info', esc(r.message)) : ''}
       ${chips ? `<div class="chips mb-14">${chips}</div>` : ''}
-      <div class="table-wrap"><table class="table table-compact"><thead><tr><th>${isUp ? 'Collection' : 'vCenter'}</th><th>Progress</th>${col ? '<th>Inventory</th><th>Time</th>' : ''}${upl ? '<th>Upload</th>' : ''}${isUp ? '' : '<th>Message</th>'}${col || isUp ? '<th class="right">Files</th>' : ''}</tr></thead><tbody>${rows || '<tr><td colspan="6" class="muted">Waiting for the collector to start…</td></tr>'}</tbody></table></div>
+      <div class="table-wrap"><table class="table table-compact"><thead><tr><th>${isUp ? 'Collection' : srcShort(o.source)}</th><th>Progress</th>${col ? '<th>Inventory</th><th>Time</th>' : ''}${upl ? '<th>Upload</th>' : ''}${isUp ? '' : '<th>Message</th>'}${col || isUp ? '<th class="right">Files</th>' : ''}</tr></thead><tbody>${rows || '<tr><td colspan="6" class="muted">Waiting for the collector to start…</td></tr>'}</tbody></table></div>
       ${r.anon_map && !active ? `<p class="small mt-10">${ic('lock')} The anonymization map of this run is kept privately on the server: <a href="#/anonymization">Anonymization</a>.</p>` : ''}`;
   };
   let r = await api('GET', `/api/runs/${id}`);
@@ -718,14 +734,14 @@ function tzOptions(m, value) {
 
 function cliPreview(o, m, dests = []) {
   const a = ['veat-collector collect', `-i ${m.inputs_dir}/${o.input || '<list.csv>'}`, `-o ${m.exports_dir}${o.output ? `/${o.output}` : ''}`];
-  if (o.source === 'vcd') a.push('--source vcd');
+  if (o.source === 'vcd' || o.source === 'vcfops') a.push(`--source ${o.source}`);
   a.push(`--parallel ${o.parallel}`);
   if (o.verify_tls) o.ca.forEach((c) => a.push(`--ca-bundle ${m.data_dir}/ca/${c}`)); else a.push('--bypass-ssl-check');
   a.push(`--timeout ${o.timeout}`);
   if (o.use_env_proxy) a.push('--use-env-proxy');
   if (o.anonymize) { a.push('--anonymize'); if (o.anon_stable_key) a.push(`--anon-key-file ${m.data_dir}/keys/anon.key`); if (o.anon_map) a.push(`--anon-map ${m.data_dir}/maps/<run>.csv`); }
   if (o.csv) a.push('--csv'); if (!o.xlsx) a.push('--no-xlsx');
-  const vc = o.source !== 'vcd';
+  const vc = o.source === 'vcenter' || !o.source;
   if (vc && o.exclude_tags) a.push('--exclude-tags'); if (vc && o.exclude_custom_annotations) a.push('--exclude-custom-annotations');
   if (vc && o.get_file_info) a.push('--get-file-info');
   if (o.timezone && o.timezone !== 'local') a.push(`--timezone ${o.timezone}`);
@@ -734,6 +750,8 @@ function cliPreview(o, m, dests = []) {
   const d = m.defaults;
   [['vm_batch', '--vm-batch'], ['vm_parallel', '--vm-parallel'], ['health_disk_free', '--health-disk-free'], ['health_datastore_free', '--health-datastore-free'], ['health_vcpu_per_core', '--health-vcpu-per-core'], ['health_vms_per_datastore', '--health-vms-per-datastore']]
     .forEach(([k, f]) => { if (vc && Number(o[k]) !== Number(d[k])) a.push(`${f} ${o[k]}`); });
+  [['cert_warn_days', '--cert-warn-days'], ['password_warn_days', '--password-warn-days']]
+    .forEach(([k, f]) => { if (o.source === 'vcfops' && Number(o[k]) !== Number(d[k])) a.push(`${f} ${o[k]}`); });
   return a.join(' ');
 }
 
@@ -754,7 +772,7 @@ async function collectForm(el, sched) {
   const src0 = wanted ? wanted.source : (d.source || 'vcenter');
   const listOpts = (src) => {
     const l = usable.filter((i) => i.source === src);
-    return l.length ? l.map((i) => [i.name, `${i.name} (${srcCount(i.vcenters, src)})`]) : [['', `No ${src === 'vcd' ? 'Cloud Director' : 'vCenter'} list uploaded`]];
+    return l.length ? l.map((i) => [i.name, `${i.name} (${srcCount(i.vcenters, src)})`]) : [['', `No ${srcShort(src)} list uploaded`]];
   };
   const list0 = want || (sched && d.input) || '';
   const running = sched ? null : active.find((r) => r.kind === 'collect');
@@ -769,21 +787,21 @@ async function collectForm(el, sched) {
         ${field('s-tz', 'Time zone', select('s-tz', [['local', `Server local time (${m.server_zone}, UTC${m.server_offset})`], ['UTC', 'UTC'], ...m.timezones.map((z) => [z, z])], sz))}
         <div class="clr-form-control"><label class="clr-control-label">Next runs</label><div class="clr-control-container"><div id="s-next" class="next-runs muted">…</div></div></div>
       </div>` : '';
-  const upSet = `<div class="fieldset"><h3>${ic('upload-cloud')}Upload</h3><p class="hint">After each vCenter, its collection goes up as one ZIP (workbook, CSV files, summary and debug log) into a folder named after the collection date. The anonymization map never leaves this server.</p>
+  const upSet = `<div class="fieldset"><h3>${ic('upload-cloud')}Upload</h3><p class="hint">After each server (vCenter, Cloud Director or VCF Operations), its collection goes up as one ZIP (workbook, CSV files, summary and debug log) into a folder named after the collection date. The anonymization map never leaves this server.</p>
         <div class="clr-form-control" data-f="o-up"><label class="clr-control-label">Upload to</label><div class="clr-control-container">
           <div class="check-list" id="o-up">${dests.length ? dests.map((x) => `<div class="clr-checkbox-wrapper"><input type="checkbox" class="clr-checkbox" id="up-${esc(x.id)}" value="${esc(x.id)}" ${(d.upload || []).includes(x.id) ? 'checked' : ''}><label for="up-${esc(x.id)}">${esc(x.kind_label)} · <b>${esc(x.name)}</b>${x.last_test && !x.last_test.ok ? ' <span class="label label-danger">last test failed</span>' : ''}</label></div>`).join('') : '<span class="muted">No destination yet.</span>'}</div>
           <span class="clr-subtext">Set up Box or Google Drive under <a href="#/uploads">Uploads</a>.</span></div></div>
       </div>`;
-  const keepSet = `<div class="fieldset"><h3>${ic('history')}Retention</h3><p class="hint">After each vCenter is collected (and uploaded), its older collections are deleted: the workbooks and CSV files here, and their ZIPs in the destinations chosen under Upload, which go to the Box or Google Drive trash. The newest collections, the summary and the debug log always stay. When an upload fails, nothing is deleted for that vCenter.</p>
+  const keepSet = `<div class="fieldset"><h3>${ic('history')}Retention</h3><p class="hint">After each server is collected (and uploaded), its older collections are deleted: the workbooks and CSV files here, and their ZIPs in the destinations chosen under Upload, which go to the Box or Google Drive trash. The newest collections, the summary and the debug log always stay. When an upload fails, nothing is deleted for that server.</p>
         ${toggle('o-keepon', 'Keep only the newest collections', (d.keep || 0) > 0, 'Off keeps every collection.')}
-        <div id="keep-opts">${field('o-keep', 'Collections to keep per vCenter', `<input class="clr-input" type="number" id="o-keep" min="1" max="1000" value="${(d.keep || 0) > 0 ? d.keep : (sched ? 4 : 10)}">`, '1 to 1000, the newest included. To move older ZIPs to the trash, the service account needs the Editor role in Box and Content manager in Google Drive.')}</div>
+        <div id="keep-opts">${field('o-keep', 'Collections to keep per server', `<input class="clr-input" type="number" id="o-keep" min="1" max="1000" value="${(d.keep || 0) > 0 ? d.keep : (sched ? 4 : 10)}">`, '1 to 1000, the newest included. To move older ZIPs to the trash, the service account needs the Editor role in Box and Content manager in Google Drive.')}</div>
       </div>`;
   el.innerHTML = `${sched ? head(sched.id ? `Schedule: ${sched.name}` : 'New schedule', 'When to run, and every option of <span class="mono">veat-collector collect</span> for each run.') : head('New collection', 'Every option of <span class="mono">veat-collector collect</span>. The defaults match the command line.')}
     ${running ? alertBox('warn', `Collection <a href="#/runs/${esc(running.id)}">${esc(running.id)}</a> is still running. One collection runs at a time.`) : ''}
-    ${usable.length ? '' : alertBox('info', 'Upload a list of vCenters or Cloud Directors first: <a href="#/inputs">Data Sources</a>.')}
+    ${usable.length ? '' : alertBox('info', 'Upload a list of vCenters, Cloud Directors or VCF Operations first: <a href="#/inputs">Data Sources</a>.')}
     <div class="form-grid"><form class="clr-form clr-form-horizontal v-form" id="cf" novalidate>
       ${schedSet}
-      <div class="fieldset"><h3>${ic('list')}Source</h3><p class="hint">The list holds FQDN, IP, user name and password per vCenter or Cloud Director (up to 50 collected at the same time).</p>
+      <div class="fieldset"><h3>${ic('list')}Source</h3><p class="hint">The list holds FQDN, IP, user name and password per vCenter, Cloud Director or VCF Operations (up to 50 collected at the same time).</p>
         ${field('o-source', 'Collect from', select('o-source', SOURCES, src0), '<span id="src-hint"></span>')}
         ${field('o-input', 'List', select('o-input', listOpts(src0), list0), '<span id="list-hint"><a href="#/inputs">Upload or manage lists</a></span>')}
         ${field('o-parallel', 'Servers at the same time', `<input class="clr-input" type="number" id="o-parallel" min="1" max="50" value="${d.parallel}">`, '1 to 50')}
@@ -809,7 +827,7 @@ async function collectForm(el, sched) {
         ${toggle('o-attrs', 'Custom attributes', !d.exclude_custom_annotations, 'Off = --exclude-custom-annotations.')}
         ${toggle('o-fileinfo', 'Datastore files (vFileInfo)', d.get_file_info, 'Browses every datastore (--get-file-info). Slow on large estates; needs Datastore.Browse.')}
       </div>
-      <div class="fieldset"><h3>${ic('shield-check')}Anonymization</h3><p class="hint">Replaces VM names, VM IP addresses, ESX host names, ESX IP addresses and Supervisor addresses (API endpoints, control plane IPs) with pseudonyms in every file. Network CIDRs and IP ranges stay as they are.</p>
+      <div class="fieldset"><h3>${ic('shield-check')}Anonymization</h3><p class="hint" id="anon-hint">Replaces VM names, VM IP addresses, ESX host names, ESX IP addresses and Supervisor addresses (API endpoints, control plane IPs) with pseudonyms in every file. Network CIDRs and IP ranges stay as they are.</p>
         ${toggle('o-anon', 'Anonymize', d.anonymize)}
         <div id="anon-opts">${toggle('o-stable', 'Same pseudonyms every run', d.anon_stable_key, 'Uses the key under Anonymization, so a VM keeps its pseudonym across runs and vCenters.')}
         ${toggle('o-map', 'Keep a private map', d.anon_map, 'Original ↔ pseudonym table, stored on the server only (never in Exports).')}</div>
@@ -824,9 +842,13 @@ async function collectForm(el, sched) {
         ${field('o-hcpu', 'Running vCPUs per core above', `<input class="clr-input" type="number" step="0.5" id="o-hcpu" min="0.5" max="64" value="${d.health_vcpu_per_core}">`)}
         ${field('o-hvms', 'VMs per datastore above', `<input class="clr-input" type="number" id="o-hvms" min="1" max="100000" value="${d.health_vms_per_datastore}">`)}
       </div>
+      <div class="fieldset ops-only"><h3>${ic('warning-standard')}Expiry warnings</h3><p class="hint">Certificates and passwords that expire within these windows are marked Expiring on their sheets and listed on the health sheet; those already past are marked Expired.</p>
+        ${field('o-certwarn', 'Certificates expiring within (days)', `<input class="clr-input" type="number" id="o-certwarn" min="1" max="3650" value="${d.cert_warn_days}">`, '1 to 3650 (default 30, --cert-warn-days)')}
+        ${field('o-pwwarn', 'Passwords expiring within (days)', `<input class="clr-input" type="number" id="o-pwwarn" min="1" max="3650" value="${d.password_warn_days}">`, '1 to 3650 (default 14, --password-warn-days)')}
+      </div>
     </form>
     <div class="side-panel"><div class="card"><div class="card-header">${ic(sched ? 'calendar' : 'play')}${sched ? 'Save' : 'Start'}</div><div class="card-block">
-      <p class="muted small mt-0">Files go to <span class="mono" id="dest"></span>, one folder per vCenter, with a debug log each.</p>
+      <p class="muted small mt-0">Files go to <span class="mono" id="dest"></span>, one folder per server, with a debug log each.</p>
       <div class="row-gap">${sched ? `<button class="btn btn-primary" id="save" ${usable.length ? '' : 'disabled'}>${ic('check')}Save schedule</button><a class="btn btn-outline" href="#/schedules">Cancel</a>`
         : `<button class="btn btn-primary" id="go" ${usable.length && !running ? '' : 'disabled'}>${ic('play')}Start collection</button>`}
         <button class="btn btn-outline" id="test" ${usable.length ? '' : 'disabled'}>${ic('network-globe')}Test connections</button></div>
@@ -844,6 +866,7 @@ async function collectForm(el, sched) {
     get_file_info: v('o-fileinfo').checked, timezone: v('o-tz').value,
     vm_batch: Number(v('o-batch').value), vm_parallel: Number(v('o-vmpar').value),
     health_disk_free: Number(v('o-hdisk').value), health_datastore_free: Number(v('o-hds').value), health_vcpu_per_core: Number(v('o-hcpu').value), health_vms_per_datastore: Number(v('o-hvms').value),
+    cert_warn_days: Number(v('o-certwarn').value), password_warn_days: Number(v('o-pwwarn').value),
     upload: $$('#o-up input:checked', el).map((c) => c.value),
     keep: v('o-keepon').checked ? Number(v('o-keep').value) : 0,
   });
@@ -862,6 +885,8 @@ async function collectForm(el, sched) {
       ['o-hds', Number.isInteger(o.health_datastore_free) && o.health_datastore_free >= 0 && o.health_datastore_free <= 100, '0 to 100'],
       ['o-hcpu', o.health_vcpu_per_core >= 0.5 && o.health_vcpu_per_core <= 64, '0.5 to 64'],
       ['o-hvms', Number.isInteger(o.health_vms_per_datastore) && o.health_vms_per_datastore >= 1, 'A whole number of 1 or more'],
+      ['o-certwarn', Number.isInteger(o.cert_warn_days) && o.cert_warn_days >= 1 && o.cert_warn_days <= 3650, 'Use a whole number from 1 to 3650'],
+      ['o-pwwarn', Number.isInteger(o.password_warn_days) && o.password_warn_days >= 1 && o.password_warn_days <= 3650, 'Use a whole number from 1 to 3650'],
       ['o-csv', o.xlsx || o.csv, 'Choose the workbook, CSV files or both'],
       ['o-keep', !v('o-keepon').checked || (Number.isInteger(o.keep) && o.keep >= 1 && o.keep <= 1000), 'Use a whole number from 1 to 1000'],
     ];
@@ -874,11 +899,19 @@ async function collectForm(el, sched) {
     $('#anon-opts', el).classList.toggle('hidden', !o.anonymize);
     $('[data-f="o-ca"]', el).classList.toggle('hidden', !o.verify_tls);
     const vcd = o.source === 'vcd';
-    $$('.vc-only', el).forEach((f) => f.classList.toggle('hidden', vcd));
+    const ops = o.source === 'vcfops';
+    $$('.vc-only', el).forEach((f) => f.classList.toggle('hidden', vcd || ops));
+    $$('.ops-only', el).forEach((f) => f.classList.toggle('hidden', !ops));
     $('#src-hint', el).innerHTML = vcd
       ? 'A provider account of the System organization (<span class="mono">name@System</span>; the bare name gets <span class="mono">@System</span>) reads the provider configuration and every tenant.'
-      : 'An account that sees the whole inventory (the Read-only role at the root is enough).';
-    $('#xlsx-hint', el).innerHTML = vcd ? 'VEAT-Collector_vcd_export_&lt;Cloud Director&gt;_&lt;date&gt;.xlsx: provider and tenant sheets.' : `VEAT-Collector_export_all_&lt;vCenter&gt;_&lt;date&gt;.xlsx, ${esc(m.sheets || '')} sheets.`;
+      : ops ? 'VCF Operations 9.1 or later. A local account, or <span class="mono">SOURCE\\user</span> for an account of an authentication source, with read access to fleet management and the VCF integrations.'
+        : 'An account that sees the whole inventory (the Read-only role at the root is enough).';
+    $('#xlsx-hint', el).innerHTML = vcd ? 'VEAT-Collector_vcd_export_&lt;Cloud Director&gt;_&lt;date&gt;.xlsx: provider and tenant sheets.'
+      : ops ? `VEAT-Collector_vcfops_export_&lt;VCF Operations&gt;_&lt;date&gt;.xlsx, ${esc(m.vcfops_sheets || '')} sheets: fleet, instances, domains, management services, certificates and passwords.`
+        : `VEAT-Collector_export_all_&lt;vCenter&gt;_&lt;date&gt;.xlsx, ${esc(m.sheets || '')} sheets.`;
+    $('#anon-hint', el).innerHTML = ops
+      ? 'Replaces ESX host names and ESX IP addresses with pseudonyms in every file: in certificates, password accounts, policy components and the inventory. Appliance names (vCenter, NSX, SDDC Manager, VCF Operations) stay.'
+      : 'Replaces VM names, VM IP addresses, ESX host names, ESX IP addresses and Supervisor addresses (API endpoints, control plane IPs) with pseudonyms in every file. Network CIDRs and IP ranges stay as they are.';
     $('#keep-opts', el).classList.toggle('hidden', !v('o-keepon').checked);
     $('#cli', el).textContent = cliPreview(o, m, dests);
     $('#dest', el).textContent = `${m.exports_dir}${o.output ? `/${o.output}` : ''}`;
@@ -892,7 +925,7 @@ async function collectForm(el, sched) {
     v('o-input').innerHTML = opts.map(([val, t]) => `<option value="${esc(val)}">${esc(t)}</option>`).join('');
     if (opts.some(([val]) => val === cur)) v('o-input').value = cur;
     $('#list-hint', el).innerHTML = opts[0][0] ? '<a href="#/inputs">Upload or manage lists</a>'
-      : `Upload a ${src === 'vcd' ? 'Cloud Director' : 'vCenter'} list under <a href="#/inputs">Data Sources</a> first.`;
+      : `Upload a ${srcShort(src)} list under <a href="#/inputs">Data Sources</a> first.`;
   };
   v('o-source').addEventListener('change', fillLists);
   fillLists();
@@ -954,7 +987,7 @@ async function collectForm(el, sched) {
   };
 }
 
-// ---------------------------------------------------------------- Data Sources (lists of vCenters or Cloud Directors)
+// ---------------------------------------------------------------- Data Sources (lists of vCenters, Cloud Directors or VCF Operations)
 async function pageInputs(el) {
   const list = await api('GET', '/api/inputs');
   const rows = list.map((i) => `<tr><td><div class="name-cell">${ic('list')}<span class="nm">${esc(i.name)}</span></div></td>
@@ -962,10 +995,10 @@ async function pageInputs(el) {
     <td>${i.error ? `<span class="st bad">${ic('error-standard')}Not usable</span><div class="small">${esc(i.error)}</div>` : srcCount(i.vcenters, i.source)}${i.warnings.length ? `<div class="small warn-text">${i.warnings.map(esc).join('<br>')}</div>` : ''}</td>
     <td class="nowrap">${fmtTime(i.uploaded)}</td><td class="nowrap">${fmtSize(i.size)}</td>
     <td class="act">${i.error ? '' : `<button class="btn btn-sm btn-link" data-prev="${esc(i.name)}">${ic('eye')}View</button><button class="btn btn-sm btn-link" data-test="${esc(i.name)}">${ic('network-globe')}Test</button><a class="btn btn-sm btn-link" href="#/collect?input=${enc(i.name)}">${ic('play')}Collect</a>`}<button class="btn btn-sm btn-link" data-src="${esc(i.name)}" data-cur="${esc(i.source)}">${ic('pencil')}Change source</button><button class="btn btn-sm btn-link" data-del="${esc(i.name)}">${ic('trash')}Delete</button></td></tr>`).join('');
-  el.innerHTML = `${head('Data Sources', 'CSV files with the vCenters or Cloud Directors to collect: <span class="mono">fqdn, ip, username, password</span> and an optional <span class="mono">port</span>. A list holds one kind, chosen when you upload it; New collection and Schedules offer only the lists of the source you pick (Cloud Director: a <span class="mono">name@System</span> provider account). Passwords are stored on the server readable by the service only, and are never shown or downloadable.', dl('/api/template', 'vCenter template', 'btn btn-outline') + dl('/api/template?source=vcd', 'Cloud Director template', 'btn btn-outline'))}
+  el.innerHTML = `${head('Data Sources', 'CSV files with the vCenters, Cloud Directors or VCF Operations to collect: <span class="mono">fqdn, ip, username, password</span> and an optional <span class="mono">port</span>. A list holds one kind, chosen when you upload it; New collection and Schedules offer only the lists of the source you pick (Cloud Director: a <span class="mono">name@System</span> provider account; VCF Operations 9.1 or later: a local account or <span class="mono">SOURCE\\user</span>). Passwords are stored on the server readable by the service only, and are never shown or downloadable.', dl('/api/template', 'vCenter template', 'btn btn-outline') + dl('/api/template?source=vcd', 'Cloud Director template', 'btn btn-outline') + dl('/api/template?source=vcfops', 'VCF Operations template', 'btn btn-outline'))}
     <div class="card"><div class="card-header">${ic('upload')}Upload a list</div><div class="card-block">
       <form class="clr-form clr-form-horizontal v-form" id="up" novalidate>
-        ${field('u-source', 'The list holds', select('u-source', [['vcenter', 'vCenter Servers'], ['vcd', 'VMware Cloud Director sites']], 'vcenter'))}
+        ${field('u-source', 'The list holds', select('u-source', SRC_LISTS, 'vcenter'))}
         ${field('u-file', 'CSV file', '<input type="file" id="u-file" accept=".csv,text/csv">', 'Checked with the same rules as the command line; errors name the line.')}
         ${field('u-name', 'Save as', '<input class="clr-input" id="u-name" placeholder="(file name)">', 'Optional name, e.g. production.csv')}
         <div class="clr-form-control"><label class="clr-control-label"></label><div class="clr-control-container"><div class="clr-checkbox-wrapper"><input type="checkbox" class="clr-checkbox" id="u-replace"><label for="u-replace">Replace a list with the same name</label></div></div></div>
@@ -996,15 +1029,15 @@ async function pageInputs(el) {
   $$('[data-src]', el).forEach((b) => { b.onclick = async () => {
     const name = b.dataset.src;
     const r = await modal({ title: 'Change source', ok: 'Save',
-      body: `<p>What does <b>${esc(name)}</b> hold?</p><div class="clr-form v-form">${field('c-source', 'The list holds', select('c-source', [['vcenter', 'vCenter Servers'], ['vcd', 'VMware Cloud Director sites']], b.dataset.cur))}</div>`,
+      body: `<p>What does <b>${esc(name)}</b> hold?</p><div class="clr-form v-form">${field('c-source', 'The list holds', select('c-source', SRC_LISTS, b.dataset.cur))}</div>`,
       onOk: async (w) => api('POST', `/api/inputs/${enc(name)}/source`, { source: $('#c-source', w).value }) });
-    if (r) { toast(`${name}: ${r.source === 'vcd' ? 'Cloud Director sites' : 'vCenter Servers'}`); route(); }
+    if (r) { toast(`${name}: ${srcHolds(r.source)}`); route(); }
   }; });
 }
 
 async function testList(name, source = 'vcenter') {
   const cas = await api('GET', '/api/ca');
-  const body = `<p class="muted">Signs in to every ${source === 'vcd' ? 'Cloud Director' : 'vCenter'} of <b>${esc(name)}</b> and checks what the account can read. Nothing is written.</p>
+  const body = `<p class="muted">Signs in to every ${srcShort(source)} of <b>${esc(name)}</b> and checks what the account can read. Nothing is written.</p>
     <div class="clr-form v-form">${toggle('t-verify', 'Verify certificates', true)}
     <div id="t-ca" class="check-list ca-pick">${cas.map((c) => `<div class="clr-checkbox-wrapper"><input type="checkbox" class="clr-checkbox" id="tca-${esc(c.name)}" value="${esc(c.name)}" checked><label for="tca-${esc(c.name)}">${esc(c.name)}</label></div>`).join('') || '<span class="muted small">No CA certificates uploaded: the system trust store is used.</span>'}</div></div>`;
   await modal({ title: 'Test connections', body, ok: 'Start test', onOk: async (w) => {
@@ -1105,7 +1138,9 @@ async function pageTools(el) {
     t.innerHTML = `<h3 class="mt-0">vCenter workbook</h3><p class="muted">The workbook has ${l.sheets.length} sheets in this order. Custom attributes and tag categories become extra columns at fixed places.</p>
       ${sheetList(l.sheets)}
       <h3>Cloud Director workbook</h3><p class="muted">A Cloud Director collection writes VEAT-Collector_vcd_export_&lt;Cloud Director&gt;_&lt;date&gt;.xlsx with ${(l.vcd_sheets || []).length} sheets: provider configuration first, then the tenants. Every sheet ends with the Cloud Director it comes from.</p>
-      ${sheetList(l.vcd_sheets || [])}`;
+      ${sheetList(l.vcd_sheets || [])}
+      <h3>VCF Operations workbook</h3><p class="muted">A VCF Operations collection (9.1 or later) writes VEAT-Collector_vcfops_export_&lt;VCF Operations&gt;_&lt;date&gt;.xlsx with ${(l.vcfops_sheets || []).length} sheets: the fleet and its components, VCF instances and their management and workload domains, fleet-level and instance-level management services, certificates and passwords with their expiry state, then the health checks. Every sheet ends with the VCF Operations it comes from.</p>
+      ${sheetList(l.vcfops_sheets || [])}`;
     return;
   }
   const ex = await api('GET', '/api/files/exports');
@@ -1144,7 +1179,7 @@ async function pageSchedules(el) {
     const ups = (s.options.upload || []).map((id) => { const x = dn(id); return x ? `<span class="label lbl-ic">${ic('upload-cloud')}<span>${esc(x.kind_label)} · ${esc(x.name)}</span></span>` : ''; }).join(' ');
     return `<tr class="${s.enabled ? '' : 'disabled-row'}"><td><a href="#/schedules/${esc(s.id)}" class="nm">${esc(s.name)}</a><div class="muted small">${esc(s.describe)}</div></td>
       <td>${s.enabled ? (s.waiting ? `${statusHtml('queued', 'Waiting for a running collection')}` : s.next.length ? `<div class="mono small">${esc(s.next[0].label)}</div>${s.next[1] ? `<div class="muted small mono">then ${esc(s.next[1].label)}</div>` : ''}` : '<span class="muted">—</span>') : '<span class="muted">Disabled</span>'}</td>
-      <td>${esc(s.options.input)}${s.options.source === 'vcd' ? ' <span class="label label-blue">Cloud Director</span>' : ''}${s.options.anonymize ? ' <span class="label label-purple">anonymized</span>' : ''}</td>
+      <td>${esc(s.options.input)}${srcChip(s.options.source) ? ` ${srcChip(s.options.source)}` : ''}${s.options.anonymize ? ' <span class="label label-purple">anonymized</span>' : ''}</td>
       <td>${ups || '<span class="muted">No upload</span>'}<div class="ret muted small">${s.options.keep > 0 ? `${ic('history')}Keeps the newest ${plural(s.options.keep, 'collection')}${ups ? ', here and uploaded' : ''}` : 'Keeps every collection'}</div></td>
       <td>${lastHtml}</td>
       <td><div class="clr-toggle-wrapper"><input type="checkbox" class="clr-toggle" id="en-${esc(s.id)}" data-en="${esc(s.id)}" ${s.enabled ? 'checked' : ''}><label for="en-${esc(s.id)}">${s.enabled ? 'On' : 'Off'}</label></div></td>

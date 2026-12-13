@@ -36,6 +36,19 @@ pub enum Source {
     Vcenter,
     /// VMware Cloud Director, provider account user@System (the Cloud Director workbook)
     Vcd,
+    /// VCF Operations 9.1 or later (the VCF Operations workbook: fleet, certificates, passwords)
+    Vcfops,
+}
+
+impl Source {
+    /// Name used in summaries, file names and the web service.
+    pub fn key(self) -> &'static str {
+        match self {
+            Source::Vcenter => "vcenter",
+            Source::Vcd => "vcd",
+            Source::Vcfops => "vcfops",
+        }
+    }
 }
 
 pub struct Opts {
@@ -53,6 +66,10 @@ pub struct Opts {
     pub thresholds: Thresholds,
     pub vm_batch: usize,
     pub vm_parallel: usize,
+    /// VCF Operations: certificates expiring within this many days are reported.
+    pub cert_warn_days: u32,
+    /// VCF Operations: passwords expiring within this many days are reported.
+    pub password_warn_days: u32,
     pub quiet: bool,
 }
 
@@ -91,6 +108,24 @@ pub struct Outcome {
     pub orgs: usize,
     #[serde(skip_serializing_if = "is_zero")]
     pub vdcs: usize,
+    /// VCF Operations: VCF instances, domains, certificates and password accounts.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub instances: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub domains: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub certificates: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub passwords: usize,
+    /// VCF Operations: certificates and passwords expired, or expiring within the warning windows.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub certificates_expired: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub certificates_expiring: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub passwords_expired: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub passwords_expiring: usize,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -130,8 +165,8 @@ async fn run_inner(t: Target, o: Arc<Opts>) -> Outcome {
         out.message = "cancelled before this vCenter started".into();
         return out;
     }
-    if o.source == Source::Vcd {
-        out.source = Some("vcd".into());
+    if o.source != Source::Vcenter {
+        out.source = Some(o.source.key().into());
     }
     events::phase(&t.sdk_server(), "starting");
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -173,6 +208,8 @@ async fn run_inner(t: Target, o: Arc<Opts>) -> Outcome {
     ));
     let res = if o.source == Source::Vcd {
         crate::vcd::collect(&t, &o, &dir, log.clone(), &mut out).await
+    } else if o.source == Source::Vcfops {
+        crate::vcfops::collect(&t, &o, &dir, log.clone(), &mut out).await
     } else {
         collect(&t, &o, &dir, log.clone(), &mut out).await
     };
@@ -180,7 +217,17 @@ async fn run_inner(t: Target, o: Arc<Opts>) -> Outcome {
     match res {
         Ok(()) => {
             out.status = if out.warnings.is_empty() { "ok".into() } else { "ok-with-warnings".into() };
-            if o.source == Source::Vcd {
+            if o.source == Source::Vcfops {
+                log.info(format!(
+                    "done in {:.1}s: {} VCF instances, {} domains, {} certificates, {} password accounts -> {}",
+                    out.seconds,
+                    out.instances,
+                    out.domains,
+                    out.certificates,
+                    out.passwords,
+                    out.export.clone().or(out.csv_dir.clone()).unwrap_or_default()
+                ));
+            } else if o.source == Source::Vcd {
                 log.info(format!(
                     "done in {:.1}s: {} organizations, {} org VDCs, {} VMs, {} hosts -> {}",
                     out.seconds,

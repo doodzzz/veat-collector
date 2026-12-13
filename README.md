@@ -1,10 +1,20 @@
-# VEAT Collector 1.9.0
+# VEAT Collector 1.10.0
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
 one, an **inventory workbook in the layout VEAT imports**
 (`VEAT-Collector_export_all_<vCenter>_<date>.xlsx`). Written in Rust; one self-contained binary for
 Photon OS (no Python, no OpenSSL, no Windows). Since 1.8.0 it also collects **VMware
-Cloud Director**.
+Cloud Director**, and since 1.10.0 **VCF Operations**.
+
+Since 1.10.0: **VCF Operations** (9.1 or later) as a third source (`--source vcfops`, or
+*Source* on the web page). With one VCF Operations account the collector reads the fleet
+(deployed components and their versions, fleet-level and instance-level management
+services), the VCF instances with their management and workload domains, every
+fleet-managed **certificate** and **password account** with its expiry state (Expired,
+Expiring within `--cert-warn-days` / `--password-warn-days`, or OK), password policies and
+their compliance, and the VCF integration's inventory, into
+`VEAT-Collector_vcfops_export_<VCF Operations>_<date>.xlsx` (18 sheets). Passwords are never
+read. See *VCF Operations* below.
 
 Since 1.9.0 (web page): a **Logs** page holds the collector summaries (one CSV per
 collection run), each deletable, or all at once; they no longer appear among the exports.
@@ -89,7 +99,7 @@ exports/
 | `bin/veat-collector` | Prebuilt x86_64 binary. Needs only glibc ≥ 2.17 (Photon OS 3, 4 and 5 all qualify); TLS is built in (rustls), so no OpenSSL. |
 | `install.sh`, `uninstall.sh` | Installer for Photon OS (works offline; nothing is downloaded). Sets up the web service. |
 | `packaging/` | systemd unit and configuration template of the web service. |
-| `examples/vcenters.csv`, `examples/vcd.csv` | CSV templates (vCenter Servers; VMware Cloud Director sites). |
+| `examples/vcenters.csv`, `examples/vcd.csv`, `examples/vcfops.csv` | CSV templates (vCenter Servers; VMware Cloud Director sites; VCF Operations). |
 | `docs/WORKBOOK-LAYOUT.md` | Every sheet and column written, and how faithful each area is. |
 | `source/` | Full source with **every Rust dependency vendored** (`source/vendor`, Linux x86_64 only, without the crates' own test suites), so the binary can be rebuilt with no internet access. |
 | `scripts/build-from-source.sh` | Rebuilds `bin/veat-collector` from `source/` (offline). |
@@ -133,16 +143,16 @@ Open `https://<server>:8443` and sign in as `admin`.
 
 | Page | What it does |
 | --- | --- |
-| **Exports** | Every vCenter or Cloud Director folder with its last status, VM and host counts (Cloud Director folders are labelled and show organizations and org VDCs). Download any file or a folder as ZIP; in a vCenter or Cloud Director folder, **Download latest** (newest workbook and its CSV folder, the debug log and the collection summary) and **Upload** (its newest collection, to Box or Google Drive). Logs and JSON can be viewed in the page. **Delete** removes one collection, every collection but the newest, or a whole vCenter folder (see *Deleting exports*). |
-| **New collection** | Every `collect` option: source (vCenter Server or VMware Cloud Director; options that only apply to vCenter are hidden for Cloud Director), list (only the lists of that source), vCenters at a time, certificate checks and CA bundles, timeout, proxy, output folder, workbook / CSV, time zone, tags, custom attributes, vFileInfo, write-privilege override, anonymization (stable key, private map), performance and vHealth thresholds. Shows the equivalent command line. *Test connections* runs `check`. |
-| **Logs** | The collector summaries (`veat-collector-summary_<date>.csv`, one per collection run, in its output folder): date, output folder, the vCenters or Cloud Directors of the run and how many were collected. View, download, delete one, or **Delete all summaries**. Exports and debug logs are not touched. |
+| **Exports** | Every vCenter, Cloud Director or VCF Operations folder with its last status, VM and host counts (Cloud Director folders are labelled and show organizations and org VDCs; VCF Operations folders show instances and domains, and their folder page the certificates and password accounts with how many are expired or expiring). Download any file or a folder as ZIP; in a vCenter or Cloud Director folder, **Download latest** (newest workbook and its CSV folder, the debug log and the collection summary) and **Upload** (its newest collection, to Box or Google Drive). Logs and JSON can be viewed in the page. **Delete** removes one collection, every collection but the newest, or a whole vCenter folder (see *Deleting exports*). |
+| **New collection** | Every `collect` option: source (vCenter Server, VMware Cloud Director or VCF Operations; options that only apply to vCenter are hidden for the others, and the certificate and password expiry windows are shown for VCF Operations), list (only the lists of that source), vCenters at a time, certificate checks and CA bundles, timeout, proxy, output folder, workbook / CSV, time zone, tags, custom attributes, vFileInfo, write-privilege override, anonymization (stable key, private map), performance and vHealth thresholds. Shows the equivalent command line. *Test connections* runs `check`. |
+| **Logs** | The collector summaries (`veat-collector-summary_<date>.csv`, one per collection run, in its output folder): date, output folder, the servers of the run and how many were collected. View, download, delete one, or **Delete all summaries**. Exports and debug logs are not touched. |
 | **Runs** | Live progress per vCenter (phase, VMs read, upload), the log, stop button, result, links to the files and to the uploaded ZIPs. One collection runs at a time; a stop logs every vCenter session out and keeps no partial files. |
 | **Schedules** | Collections that run by themselves: daily, weekly or monthly at a time in a chosen time zone, with every collection option, the upload destinations and retention (keep the newest N collections). Next run times, last result, run now, enable or disable. |
-| **Data Sources** | Upload the CSV lists of vCenter Servers or Cloud Director sites (the same format), choosing what the list holds; it is checked with the command-line rules (errors name the line). View it with passwords masked, test (as vCenter or Cloud Director, by the list's source), change its source, delete. *New collection* and *Schedules* offer only the lists of the source picked, and refuse a list of the other kind. Templates for both. Lists are stored readable by the service only and can never be downloaded. |
+| **Data Sources** | Upload the CSV lists of vCenter Servers, Cloud Director sites or VCF Operations (the same format), choosing what the list holds; it is checked with the command-line rules (errors name the line). View it with passwords masked, test (by the list's source), change its source, delete. *New collection* and *Schedules* offer only the lists of the source picked, and refuse a list of another kind. A template for each. Lists are stored readable by the service only and can never be downloaded. |
 | **Certificates** | VMCA root certificates the collector trusts; the web certificate (upload your own or create a new self-signed one, used at once). |
 | **Anonymization** | The key that keeps pseudonyms stable across runs (created here, or uploaded from your command-line `--anon-key-file`), and the private maps of anonymized runs (kept outside Exports, never in a ZIP). |
 | **Uploads** | Box and Google Drive destinations: add, test, edit, delete, with the one-time setup steps for each service. |
-| **Compare & layout** | Upload a reference export of the same vCenter and compare it with a collector export (`compare --values`); every sheet and column of the vCenter and the Cloud Director workbooks. |
+| **Compare & layout** | Upload a reference export of the same vCenter and compare it with a collector export (`compare --values`); every sheet and column of the vCenter, Cloud Director and VCF Operations workbooks. |
 | **Settings** | Change the password; addresses, data folder, free space, sessions. |
 | **About** | Version, credits and the third-party licenses of the web page. |
 
@@ -287,7 +297,8 @@ vcenter02.example.local,,EXAMPLE\svc-veat,"pass,with,commas"
 The file holds passwords: keep it `chmod 600` (the collector warns otherwise). Passwords
 never appear in logs, summaries or exports.
 
-A list of VMware Cloud Director sites has the same format (see *VMware Cloud Director*).
+A list of VMware Cloud Director sites or of VCF Operations has the same format (see
+*VMware Cloud Director* and *VCF Operations*).
 
 ## The account: administrator-level visibility
 
@@ -346,7 +357,8 @@ veat-collector collect -i /etc/veat-collector/vcenters.csv -o /var/lib/veat-coll
 | `--upload NAME` | – | Upload each vCenter's collection (one ZIP) to this destination as soon as it is collected; repeatable. See *Uploads to Box or Google Drive*. |
 | `--destinations FILE` | `/var/lib/veat-collector/destinations.json` | Where the destinations set up on the web page are kept. |
 | `--keep N` | 0 (all) | Retention: after each vCenter, keep its newest N collections; older ones are deleted, and their ZIPs in the `--upload` destinations moved to the trash. See *Retention*. |
-| `--source S` | `vcenter` | What the list holds: `vcenter` (vCenter Servers) or `vcd` (VMware Cloud Director sites, see *VMware Cloud Director*). Also on `check`. |
+| `--source S` | `vcenter` | What the list holds: `vcenter` (vCenter Servers), `vcd` (VMware Cloud Director sites, see *VMware Cloud Director*) or `vcfops` (VCF Operations 9.1 or later, see *VCF Operations*). Also on `check`. |
+| `--cert-warn-days N`, `--password-warn-days N` | 30, 14 | VCF Operations: a certificate or password expiring within N days is marked Expiring and listed on `vcfopsHealth` (1–3650). |
 | `-q, --quiet` | off | Only warnings, errors and the summary on screen (the debug logs are always complete). |
 
 Exit code: `0` all vCenters collected (and uploaded), `2` at least one failed (or an
@@ -557,6 +569,101 @@ column; `docs/WORKBOOK-LAYOUT.md` describes them.
 * VEAT does not import the Cloud Director workbook yet. The vCenter Servers behind Cloud
   Director are still collected with `--source vcenter` for VEAT.
 
+## VCF Operations
+
+Since 1.10.0 a list can hold **VCF Operations** instances (VCF 9.1 or later). The CSV
+format is the same; the source is chosen when collecting:
+
+```bash
+veat-collector check   --source vcfops -i /etc/veat-collector/vcfops.csv --ca-bundle ops-ca.pem
+veat-collector collect --source vcfops -i /etc/veat-collector/vcfops.csv -o /var/lib/veat-collector/exports --ca-bundle ops-ca.pem
+```
+
+On the web page, upload the list under *Data Sources* as *VCF Operations instances* and pick
+*VCF Operations* under *Source* on *New collection* or *Schedules*.
+
+```csv
+fqdn,ip,username,password
+vcfops01.example.local,10.0.0.30,svc-veat,ChangeMe!
+vcfops02.example.local,,vIDMAuthSource\svc-veat@example.local,ChangeMe!
+```
+
+* `fqdn` – the VCF Operations address (the name its certificate was issued to); `ip` and
+  `port` as for vCenter (default 443).
+* `username` – a **local** VCF Operations account (`svc-veat`), or `SOURCE\user` for an
+  account of an authentication source configured in VCF Operations (the part before the
+  backslash is the source name). No fleet, SDDC Manager or vCenter credentials are needed:
+  everything is read through VCF Operations.
+* Certificates: verified by default; `--ca-bundle` the CA that signed the VCF Operations
+  certificate, or `--bypass-ssl-check`. Fleet Lifecycle and the other management services
+  are trusted through the certificate chain VCF Operations hands over with them (plus the
+  CA bundles given).
+
+**The account.** An administrator works. For a reading-only account, give a VCF Operations
+user a role with read access to **fleet management** (certificate management, password
+management, password policies) and to the **VCF integrations** (adapters, resources and
+their properties). Anything the account may not read is reported in one warning
+(`ok-with-warnings`) naming the APIs; the other sheets are written. The collector signs in
+(`/suite-api/api/auth/token/acquire`), only sends `GET` requests and read-only queries, and
+releases its token at the end.
+
+**Version.** VCF Operations 9.1 or later: the fleet certificate, password and management
+services APIs it reads first appeared there. An earlier release fails with a message that
+says so. The check line shows the version, the account and how many certificates,
+password accounts and management services it sees.
+
+**Fleet Lifecycle.** The fleet's components, versions and management services come from
+Fleet Lifecycle, which VCF Operations registers as an integration service. The collector
+exchanges its VCF Operations token for a Fleet Lifecycle token (no extra credentials).
+When Fleet Lifecycle is not registered or does not answer, a warning says so and the
+component sheets stay empty; the rest of the workbook is written.
+
+**What is collected** — `VEAT-Collector_vcfops_export_<VCF Operations>_<date>.xlsx`, 18
+sheets, each with a `VCF Operations` column at the end:
+
+| Area | Sheets |
+| --- | --- |
+| VCF Operations and the fleet | `vcfopsSite` (VCF Operations version and node status, Fleet Lifecycle version, target and available versions, counts of everything below, expired and expiring certificates and passwords, the account's roles), `vcfopsNodeService` (the VCF Operations services and their health) |
+| VCF instances and domains | `vcfopsInstance` (one row per VCF instance: primary, SDDC group, SDDC Lifecycle, management vCenter, VCF Services Runtime, software depot, status, domains, backup schedules and storage, the VCF integration's state and last collection, SDDC group and depot certificate expiry), `vcfopsDomain` (management and workload domains: instance, vCenter, state in VCF Operations, health, certificates and password accounts with how many are expired or expiring) |
+| Deployed components and versions | `vcfopsComponent` (every component of the fleet and of each instance: scope, version, type, OVA or VCF Services Runtime deployment, size, FQDN, status, nodes, vCenter, import status, certificate expiry), `vcfopsComponentNode` (their nodes), `vcfopsReleaseVersion` (the VCF releases Fleet Lifecycle knows, with the component versions of each) |
+| Management services | `vcfopsMgmtService` (fleet-level services such as Fleet Lifecycle, Salt RaaS, Log Management, License Server and Software Depot, and instance-level services such as SDDC Lifecycle, Salt Master, Identity Broker, Real-time Metrics and Telemetry: scope, instance, version, status, FQDN, VCF Services Runtime, the endpoint registered in VCF Operations and its certificate) |
+| Certificates | `vcfopsCertificate` (every fleet-managed certificate: appliance, instance, domain, VCF component, endpoint, purpose, chain role, subject, issuer, SANs, CA type, status, days to expire, expiry date, **Expiry state** Expired / Expiring / OK, auto renew and its last failure; soonest expiry first), `vcfopsCertAuthority` (the configured certificate authorities, without secrets) |
+| Passwords | `vcfopsPassword` (every managed account: appliance, instance, domain, user, account and credential type, alias, managed by, status, last changed, age, expiry date, days to expire, **Expiry state**; soonest expiry first — the passwords themselves are never read), `vcfopsPasswordPolicy` (length, character classes, history, expiration, warning, lockout), `vcfopsPolicyCompliance` (each component group's compliance with its policy), `vcfopsPolicyComponent` (each component's compliance and constraints) |
+| VCF integration inventory | `vcfopsInventory` (the resources of the VCF integration: kind, name, health, state, collection status, identifiers), `vcfopsProperty` (their properties, one row each) |
+| Collector | `vcfopsHealth`, `vcfopsMetaData` (versions, time zone, anonymization and the two warning windows) |
+
+`veat-collector layout --source vcfops` (and *Compare & layout* on the web page) lists
+every column; `docs/WORKBOOK-LAYOUT.md` describes them.
+
+* **Expiry state.** A certificate expiring within `--cert-warn-days` (default 30), or a
+  password within `--password-warn-days` (default 14), is *Expiring*; one already past is
+  *Expired*. Days are counted from the collection time, in whole days.
+* Instances are matched to their VCF integration in VCF Operations by the management
+  vCenter; domains are listed as VCF Operations sees them (configured, not configured or
+  removed).
+* Never written: passwords, private keys, CA secrets and user names of CA accounts, tokens,
+  and identifiers or properties that hold a password or secret.
+* `vcfopsHealth` checks: VCF Operations node or services not healthy; Fleet Lifecycle down;
+  an SDDC Lifecycle not healthy; an instance without a scheduled full backup; a VCF
+  integration that has not collected for more than a day; domains not configured in VCF
+  Operations; components or their nodes not running, or a failed import; SDDC group,
+  depot, component and management service certificates expired or expiring; every
+  certificate expired or expiring, and failed auto renewals; passwords expired or
+  expiring; component groups and components not compliant with their password policy.
+* Speed: VCF Operations lists are read in pages of 200 and properties 50 resources at a
+  time; Fleet Lifecycle in pages of 100. Busy answers (HTTP 429, 502, 503, 504) and
+  network errors are retried.
+* Options: `--parallel`, the certificate, proxy and timeout options, `--csv`/`--no-xlsx`,
+  the time zone, anonymization, `--upload`, `--keep` and `-q` apply as for vCenter.
+  Tags, custom attributes, vFileInfo, the VM batch options and the vHealth thresholds
+  are vCenter options and have no effect (the web page hides them).
+* Anonymization follows the vCenter rules (see *Anonymization*): ESX host names and
+  addresses wherever they appear; appliance names are kept.
+* The folder, debug log, `collection-summary.json` (with `source: vcfops`, instances,
+  domains, certificates and password accounts, and how many are expired or expiring),
+  uploads, retention and deleting work as for a vCenter.
+* VEAT does not import the VCF Operations workbook yet.
+
 ## Anonymization
 
 `--anonymize` replaces, consistently in every sheet:
@@ -568,6 +675,7 @@ column; `docs/WORKBOOK-LAYOUT.md` describes them.
 | ESX host names | `esx-<12 hex>` (an IP used as a name is mapped like an IP) | every Host column, standalone-host names in resource pool paths, datastore host lists, dvSwitch members, vMultiPath, vHostGPU, vHostDisk, vHealth |
 | ESX IP addresses | prefix-preserving pseudo addresses | vSC_VMK IP, IPv6 and gateways |
 | Cloud Director (`--source vcd`) | the same rules | `vcdVM` name, primary IP, host and VM name in vCenter; `vcdVMNic` and `vcdVMDisk` VM, IP and external IP; `vcdHost`; `vcdHealth` |
+| VCF Operations (`--source vcfops`) | the same rules | ESX host names and addresses: ESX appliances, endpoints, subjects (CN), *Issued to* and SANs on `vcfopsCertificate`; ESX accounts (appliance, alias, managed by) on `vcfopsPassword`; ESX components on `vcfopsPolicyComponent`; ESX hosts and their properties on `vcfopsInventory` and `vcfopsProperty`; `vcfopsHealth`. Appliance names (vCenter, NSX, SDDC Manager, VCF Operations and the management services) are kept. |
 | Supervisor addresses | prefix-preserving pseudo addresses; a DNS name becomes `sv-<12 hex>` (ports and `https://` are kept) | vSupervisor API endpoint, API server management and cluster endpoints, API server DNS names, API servers, control plane starting IP, gateway and floating IP |
 
 * Names are HMAC-SHA256 pseudonyms; addresses use Crypto-PAn (AES): two addresses that
@@ -633,13 +741,14 @@ crates come from `source/vendor`, so the build itself needs no internet access (
 with networking disabled and an empty cargo cache). The release binary was built with
 Rust 1.97 and zig as linker (`--glibc217`) so that it runs on glibc 2.17 and newer.
 
-## Files written per vCenter (or Cloud Director site)
+## Files written per vCenter (or Cloud Director site, or VCF Operations)
 
 | File | Content |
 | --- | --- |
 | `VEAT-Collector_export_all_<vCenter>_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (41 sheets: 27 inventory sheets, 2 GPU sheets, the host storage devices and 11 Supervisor/VPC sheets). `<vCenter>` is named like the folder: the `fqdn` (or `ip`) of the list, plus `_<port>` when not 443. Before 1.8.1 the name had no `<vCenter>`. |
 | `VEAT-Collector_export_all_<vCenter>_YYYY-MM-DD_HH.MM.SS_csv/VEAT-Collector_tab<sheet>.csv` | With `--csv`: one CSV per sheet (1.0.0 wrote them to `csv/`). The CSV files keep their names so that VEAT recognises each sheet. |
 | `VEAT-Collector_vcd_export_<Cloud Director>_YYYY-MM-DD_HH.MM.SS.xlsx` | A Cloud Director collection (`--source vcd`, 48 sheets; with `--csv`, `VEAT-Collector_tab<sheet>.csv` in `…_csv/`). |
+| `VEAT-Collector_vcfops_export_<VCF Operations>_YYYY-MM-DD_HH.MM.SS.xlsx` | A VCF Operations collection (`--source vcfops`, 18 sheets; with `--csv`, `VEAT-Collector_tab<sheet>.csv` in `…_csv/`). |
 | `veat-collector-debug.log` | Debug log (appended on every run, uploads and retention included). |
 | `collection-summary.json` | Status, counts, timings, warnings, account and whether it has the Read-only role. |
 

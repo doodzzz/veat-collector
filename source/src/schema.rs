@@ -577,6 +577,11 @@ pub fn vcd_export_prefix() -> String {
     format!("{PRODUCT}_vcd_export_")
 }
 
+/// VCF Operations workbook file name prefix: `VEAT-Collector_vcfops_export_<source>_<YYYY-MM-DD_HH.MM.SS>`.
+pub fn vcfops_export_prefix() -> String {
+    format!("{PRODUCT}_vcfops_export_")
+}
+
 /// Base name of a collection's workbook and CSV folder: prefix, the source (named like its
 /// folder: the vCenter or Cloud Director, plus `_<port>` when not 443) and the time stamp.
 /// Before 1.8.1 the source was not part of the name; both forms are recognised.

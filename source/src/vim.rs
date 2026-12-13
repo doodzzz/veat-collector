@@ -120,6 +120,20 @@ pub fn build_http(
     tls: &TlsOptions,
     request_timeout: Duration,
 ) -> Result<reqwest::Client> {
+    build_http_with(host, port, ip, tls, request_timeout, &[])
+}
+
+/// Like `build_http`, also trusting `extra` certificates (PEM text, or base64 DER) when
+/// certificates are verified: the chain a trusted server (VCF Operations) hands over for a
+/// service it fronts.
+pub fn build_http_with(
+    host: &str,
+    port: u16,
+    ip: Option<IpAddr>,
+    tls: &TlsOptions,
+    request_timeout: Duration,
+    extra: &[String],
+) -> Result<reqwest::Client> {
     let mut b = reqwest::Client::builder()
         .cookie_store(true)
         .gzip(true)
@@ -146,6 +160,18 @@ pub fn build_http(
             if certs.is_empty() {
                 return Err(anyhow!("{} contains no PEM certificates", path.display()));
             }
+            for c in certs {
+                b = b.add_root_certificate(c);
+            }
+        }
+        for x in extra {
+            let certs = if x.contains("BEGIN CERTIFICATE") {
+                reqwest::Certificate::from_pem_bundle(x.as_bytes()).unwrap_or_default()
+            } else {
+                use base64::Engine;
+                let der: String = x.chars().filter(|c| !c.is_whitespace()).collect();
+                base64::engine::general_purpose::STANDARD.decode(der).ok().and_then(|d| reqwest::Certificate::from_der(&d).ok()).into_iter().collect()
+            };
             for c in certs {
                 b = b.add_root_certificate(c);
             }

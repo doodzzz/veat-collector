@@ -134,7 +134,7 @@ pub fn load(path: &Path) -> Result<(Vec<Target>, Vec<String>)> {
         out.push(t);
     }
     if out.is_empty() {
-        bail!("{}: no vCenter rows found", path.display());
+        bail!("{}: no rows found (columns fqdn, ip, username, password)", path.display());
     }
     Ok((out, warnings))
 }
@@ -150,3 +150,11 @@ pub const VCD_TEMPLATE: &str = "# VEAT Collector VMware Cloud Director list (kee
 # collect with --source vcd; username: a provider account of the System organization\n\
 fqdn,ip,username,password\n\
 vcd01.example.local,10.0.0.20,svc-veat@System,ChangeMe!\n";
+
+/// Template of a VCF Operations list (same format; collected with `--source vcfops`).
+pub const VCFOPS_TEMPLATE: &str = "# VEAT Collector VCF Operations list (keep this file private: chmod 600)\n\
+# collect with --source vcfops; VCF Operations 9.1 or later, port 443\n\
+# username: a local VCF Operations account, or SOURCE\\user for an account of an authentication source\n\
+fqdn,ip,username,password\n\
+vcfops01.example.local,10.0.0.30,svc-veat,ChangeMe!\n\
+vcfops02.example.local,,vIDMAuthSource\\svc-veat@example.local,ChangeMe!\n";

@@ -85,6 +85,16 @@ pub fn time(s: Option<&str>) -> Option<NaiveDateTime> {
     Some(in_zone(dt).naive_local())
 }
 
+/// A time given as epoch milliseconds, in the selected zone, whole seconds (None for 0 or
+/// anything before 1971).
+pub fn from_millis(ms: i64) -> Option<NaiveDateTime> {
+    let dt = DateTime::<Utc>::from_timestamp(ms.div_euclid(1000), 0)?;
+    if dt.year() < 1971 {
+        return None;
+    }
+    Some(in_zone(dt).naive_local())
+}
+
 pub fn now_local() -> NaiveDateTime {
     now_fixed().naive_local()
 }

@@ -25,7 +25,7 @@ fn local() -> String {
 #[serde(deny_unknown_fields)]
 pub struct CollectOptions {
     pub input: String,
-    /// "vcenter" (default) or "vcd" (VMware Cloud Director).
+    /// "vcenter" (default), "vcd" (VMware Cloud Director) or "vcfops" (VCF Operations).
     #[serde(default = "d_source")]
     pub source: String,
     #[serde(default)]
@@ -72,6 +72,12 @@ pub struct CollectOptions {
     pub health_vcpu_per_core: f64,
     #[serde(default = "d_vms")]
     pub health_vms_per_datastore: i64,
+    /// VCF Operations: certificates expiring within this many days are flagged.
+    #[serde(default = "d_cert_warn")]
+    pub cert_warn_days: u32,
+    /// VCF Operations: passwords expiring within this many days are flagged.
+    #[serde(default = "d_password_warn")]
+    pub password_warn_days: u32,
     /// Upload destinations (ids): each vCenter's collection goes up as one ZIP.
     #[serde(default)]
     pub upload: Vec<String>,
@@ -113,6 +119,12 @@ fn d_vcpu() -> f64 {
 fn d_vms() -> i64 {
     defaults::HEALTH_VMS_PER_DATASTORE
 }
+fn d_cert_warn() -> u32 {
+    defaults::CERT_WARN_DAYS
+}
+fn d_password_warn() -> u32 {
+    defaults::PASSWORD_WARN_DAYS
+}
 
 impl Default for CollectOptions {
     fn default() -> Self {
@@ -143,17 +155,14 @@ fn d_source() -> String {
     "vcenter".into()
 }
 
-/// `--source vcd` for a Cloud Director list; nothing for vCenter (the default).
-fn source_args(s: &str, a: &mut Vec<String>) -> Result<bool> {
-    match s.trim() {
-        "" | "vcenter" => Ok(false),
-        "vcd" => {
-            a.push("--source".into());
-            a.push("vcd".into());
-            Ok(true)
-        }
-        other => bail!("unknown source '{other}' (vcenter or vcd)"),
+/// `--source vcd` / `--source vcfops`; nothing for vCenter (the default). Returns the source.
+fn source_args(s: &str, a: &mut Vec<String>) -> Result<&'static str> {
+    let s = store::source_name(s)?;
+    if s != "vcenter" {
+        a.push("--source".into());
+        a.push(s.into());
     }
+    Ok(s)
 }
 
 fn range<T: PartialOrd + std::fmt::Display>(name: &str, v: T, lo: T, hi: T) -> Result<()> {
@@ -193,13 +202,15 @@ fn tls_args(cfg: &WebConfig, verify: bool, ca: &[String], timeout: u64, env_prox
 pub fn collect_args(cfg: &WebConfig, o: &CollectOptions, run_id: &str) -> Result<(Vec<String>, PathBuf, Option<PathBuf>)> {
     let input = store::named(&cfg.inputs(), &o.input, "csv").map_err(|_| anyhow!("choose a list (the selected one does not exist)"))?;
     store::require_source(cfg, &o.input, &o.source)?;
-    range("vCenters at the same time", o.parallel, 1, 50)?;
+    range("Collected at the same time", o.parallel, 1, 50)?;
     range("VMs per request", o.vm_batch, 1, 1000)?;
     range("VM requests in flight", o.vm_parallel, 1, 16)?;
     range("Guest disk free %", o.health_disk_free, 0, 100)?;
     range("Datastore free %", o.health_datastore_free, 0, 100)?;
     range("vCPUs per core", o.health_vcpu_per_core, 0.5, 64.0)?;
     range("VMs per datastore", o.health_vms_per_datastore, 1, 100_000)?;
+    range("Certificate warning days", o.cert_warn_days, 1, 3650)?;
+    range("Password warning days", o.password_warn_days, 1, 3650)?;
     crate::util::parse_zone(&o.timezone)?;
     if !o.xlsx && !o.csv {
         bail!("choose at least one output format (workbook or CSV files)");
@@ -213,7 +224,8 @@ pub fn collect_args(cfg: &WebConfig, o: &CollectOptions, run_id: &str) -> Result
         cfg.exports().join(o.output.trim())
     };
     let mut a: Vec<String> = vec!["collect".into(), "--events".into(), "-i".into(), input.display().to_string(), "-o".into(), out.display().to_string()];
-    let vcd = source_args(&o.source, &mut a)?;
+    let source = source_args(&o.source, &mut a)?;
+    let vc = source == "vcenter";
     a.push("--parallel".into());
     a.push(o.parallel.to_string());
     tls_args(cfg, o.verify_tls, &o.ca, o.timeout, o.use_env_proxy, &mut a)?;
@@ -236,9 +248,9 @@ pub fn collect_args(cfg: &WebConfig, o: &CollectOptions, run_id: &str) -> Result
     for (on, flag) in [
         (o.csv, "--csv"),
         (!o.xlsx, "--no-xlsx"),
-        (o.exclude_tags && !vcd, "--exclude-tags"),
-        (o.exclude_custom_annotations && !vcd, "--exclude-custom-annotations"),
-        (o.get_file_info && !vcd, "--get-file-info"),
+        (o.exclude_tags && vc, "--exclude-tags"),
+        (o.exclude_custom_annotations && vc, "--exclude-custom-annotations"),
+        (o.get_file_info && vc, "--get-file-info"),
     ] {
         if on {
             a.push(flag.into());
@@ -274,9 +286,16 @@ pub fn collect_args(cfg: &WebConfig, o: &CollectOptions, run_id: &str) -> Result
         ("--health-vcpu-per-core", o.health_vcpu_per_core.to_string(), defaults::HEALTH_VCPU_PER_CORE.to_string()),
         ("--health-vms-per-datastore", o.health_vms_per_datastore.to_string(), defaults::HEALTH_VMS_PER_DATASTORE.to_string()),
     ] {
-        if v != def && !vcd {
+        if v != def && vc {
             a.push(flag.into());
             a.push(v);
+        }
+    }
+    // Expiry warning windows are VCF Operations options.
+    for (flag, v, def) in [("--cert-warn-days", o.cert_warn_days, defaults::CERT_WARN_DAYS), ("--password-warn-days", o.password_warn_days, defaults::PASSWORD_WARN_DAYS)] {
+        if v != def && source == "vcfops" {
+            a.push(flag.into());
+            a.push(v.to_string());
         }
     }
     Ok((a, out, map))
@@ -309,7 +328,7 @@ pub fn upload_args(cfg: &WebConfig, o: &UploadOptions) -> Result<Vec<String>> {
 pub fn check_args(cfg: &WebConfig, o: &CheckOptions) -> Result<Vec<String>> {
     let input = store::named(&cfg.inputs(), &o.input, "csv").map_err(|_| anyhow!("choose a list (the selected one does not exist)"))?;
     store::require_source(cfg, &o.input, &o.source)?;
-    range("vCenters at the same time", o.parallel, 1, 50)?;
+    range("Checked at the same time", o.parallel, 1, 50)?;
     let mut a: Vec<String> = vec!["check".into(), "--events".into(), "-i".into(), input.display().to_string(), "--parallel".into(), o.parallel.to_string()];
     source_args(&o.source, &mut a)?;
     tls_args(cfg, o.verify_tls, &o.ca, o.timeout, o.use_env_proxy, &mut a)?;
@@ -365,6 +384,11 @@ pub struct VcRow {
     pub version: String,
     pub user: String,
     pub read_only: Option<bool>,
+    /// VCF Operations: VCF instances and certificates read.
+    #[serde(default)]
+    pub instances: u64,
+    #[serde(default)]
+    pub certificates: u64,
     #[serde(default)]
     pub uploads: Vec<crate::upload::UploadResult>,
     #[serde(default)]
@@ -570,7 +594,7 @@ impl Runs {
             self.live.lock().unwrap().get(id).and_then(|l| l.pid)
         };
         self.save(id);
-        self.push_log(id, "", "WARN", "stop requested from the web UI: open requests finish, then every vCenter session is logged out");
+        self.push_log(id, "", "WARN", "stop requested from the web UI: open requests finish, then every session is logged out");
         if let Some(pid) = pid {
             unsafe {
                 libc::kill(pid as i32, libc::SIGTERM);
@@ -741,6 +765,8 @@ impl Runs {
                     row.phase = String::new();
                     row.vms = o["vms"].as_u64().unwrap_or(0);
                     row.hosts = o["hosts"].as_u64().unwrap_or(0);
+                    row.instances = o["instances"].as_u64().unwrap_or(0);
+                    row.certificates = o["certificates"].as_u64().unwrap_or(0);
                     row.seconds = o["seconds"].as_f64().unwrap_or(0.0);
                     row.message = o["message"].as_str().unwrap_or("").into();
                     row.warnings = o["warnings"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
