@@ -427,8 +427,13 @@ fn build_map(d: &Data) -> Map {
 
 /// Sheet names and headers (`layout --source vcfops`).
 pub fn layout() -> Vec<(&'static str, Vec<String>)> {
+    layout_built().into_iter().map(|b| (b.name, b.headers)).collect()
+}
+
+/// Every sheet with no rows (headers and column kinds).
+pub fn layout_built() -> Vec<Built> {
     let ctx = Ctx { anon: None, server: String::new(), version: String::new(), cert_warn_days: 30, password_warn_days: 14, now_ms: 0 };
-    build(&Data::default(), &ctx).into_iter().map(|b| (b.name, b.headers)).collect()
+    build(&Data::default(), &ctx)
 }
 
 /// Certificates and passwords that have expired or expire within the warning windows.
@@ -866,6 +871,58 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
         r.s("Resource", v, "res");
         r.s("Property", v, "name");
         r.s("Value", v, "value");
+    }));
+
+    // ---------------- VCF Operations configuration
+    let group_of = |c: &Value| -> String {
+        let id = text(c.get("id"));
+        d.collector_groups.iter().filter(|g| crate::jsheet::arr(g, "collectorId").iter().any(|x| text(Some(x)) == id)).map(|g| text(g.get("name"))).collect::<Vec<_>>().join(", ")
+    };
+    out.push(sheet("vcfopsCollector", &d.collectors, ctx, |r, v| {
+        r.s("Collector", v, "name");
+        r.s("Host", v, "hostName");
+        r.s("State", v, "state");
+        r.s("Version", v, "version");
+        r.b("Local (analytics node)", v, "local");
+        r.ms("Last heartbeat", v, "lastHeartbeat");
+        r.t("Collector groups", if v.is_null() { String::new() } else { group_of(v) });
+        r.s("ID", v, "id");
+    }));
+    out.push(sheet("vcfopsSolution", &d.solutions, ctx, |r, v| {
+        r.s("Solution", v, "name");
+        r.s("Version", v, "version");
+        r.s("Vendor", v, "vendor");
+        r.t("Adapter kinds", crate::jsheet::join(v, "adapterKindKeys", |k| text(Some(k))));
+        r.s("Description", v, "description");
+        r.s("ID", v, "id");
+    }));
+    out.push(sheet("vcfopsLicense", &d.licenses, ctx, |r, v| {
+        r.t("License key", first(v, &["licenseKey", "key"]));
+        r.t("Edition", first(v, &["edition", "licenseType", "productName"]));
+        r.t("Capacity", first(v, &["capacity", "quantity"]));
+        r.t("Usage", first(v, &["usage", "used"]));
+        r.ms("Expiry", v, "expirationDate");
+        r.t("Solution", first(v, &["solutionId", "solutionName"]));
+    }));
+    out.push(sheet("vcfopsAuthSource", &d.auth_sources, ctx, |r, v| {
+        r.s("Source", v, "name");
+        r.t("Type", first(v, &["sourceType.name", "sourceType.id", "type"]));
+        r.t("Host", crate::jsheet::arr(v, "property").iter().find(|p| { let n = text(p.get("name")).to_lowercase(); n.contains("host") || n == "url" }).map(|p| text(p.get("value"))).unwrap_or_default());
+        r.t("Base DN", crate::jsheet::arr(v, "property").iter().find(|p| text(p.get("name")).to_lowercase().contains("basedomain") || text(p.get("name")).to_lowercase().contains("base-dn") || text(p.get("name")).to_lowercase() == "basedn").map(|p| text(p.get("value"))).unwrap_or_default());
+        r.s("ID", v, "id");
+    }));
+    out.push(sheet("vcfopsOutbound", &d.outbound, ctx, |r, v| {
+        r.s("Plugin", v, "name");
+        r.s("Type", v, "pluginTypeId");
+        r.b("Enabled", v, "enabled");
+        r.t("Settings", crate::jsheet::join(v, "configValues", |c| format!("{}={}", text(c.get("name")), text(c.get("value")))));
+    }));
+    out.push(sheet("vcfopsPolicy", &d.ops_policies, ctx, |r, v| {
+        r.s("Policy", v, "name");
+        r.b("Default", v, "defaultPolicy");
+        r.s("Description", v, "description");
+        r.ms("Last modified", v, "lastModifiedDate");
+        r.s("ID", v, "id");
     }));
 
     // ---------------- health and metadata

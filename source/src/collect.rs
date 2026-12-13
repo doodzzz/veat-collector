@@ -38,6 +38,18 @@ pub enum Source {
     Vcd,
     /// VCF Operations 9.1 or later (the VCF Operations workbook: fleet, certificates, passwords)
     Vcfops,
+    /// NSX Manager (the NSX workbook: fabric, routing, segments, VPCs, security)
+    Nsx,
+    /// SDDC Manager (the SDDC Manager workbook: domains, clusters, hosts, network pools)
+    Sddcm,
+    /// VCF Automation 9 provider (the VCF Automation workbook: organizations, regions, quotas)
+    Vcfa,
+    /// Avi Load Balancer Controller (the Avi workbook: clouds, SE groups, virtual services)
+    Avi,
+    /// VCF Protection and Recovery: Site Recovery Manager / vSphere Replication (the recovery workbook)
+    Recovery,
+    /// VCF Operations for logs (the logs workbook: integrations, forwarders, licenses)
+    Logs,
 }
 
 impl Source {
@@ -47,7 +59,44 @@ impl Source {
             Source::Vcenter => "vcenter",
             Source::Vcd => "vcd",
             Source::Vcfops => "vcfops",
+            Source::Nsx => "nsx",
+            Source::Sddcm => "sddcm",
+            Source::Vcfa => "vcfa",
+            Source::Avi => "avi",
+            Source::Recovery => "recovery",
+            Source::Logs => "logs",
         }
+    }
+
+    pub const ALL: [Source; 9] = [Source::Vcenter, Source::Vcd, Source::Vcfops, Source::Nsx, Source::Sddcm, Source::Vcfa, Source::Avi, Source::Recovery, Source::Logs];
+
+    pub fn from_key(k: &str) -> Option<Source> {
+        Source::ALL.into_iter().find(|s| s.key() == k.trim().to_ascii_lowercase())
+    }
+
+    /// Product name: "vCenter", "Cloud Director", "NSX Manager", ...
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Vcenter => "vCenter",
+            Source::Vcd => "Cloud Director",
+            Source::Vcfops => "VCF Operations",
+            s => crate::api::meta(s).map(|m| m.label).unwrap_or(""),
+        }
+    }
+
+    /// Plural used in progress lines: "vCenter(s)", "Cloud Director site(s)", ...
+    pub fn plural(self) -> &'static str {
+        match self {
+            Source::Vcenter => "vCenter(s)",
+            Source::Vcd => "Cloud Director site(s)",
+            Source::Vcfops => "VCF Operations",
+            s => crate::api::meta(s).map(|m| m.plural).unwrap_or(""),
+        }
+    }
+
+    /// A JSON API source (`crate::api`).
+    pub fn is_api(self) -> bool {
+        crate::api::meta(self).is_some()
     }
 }
 
@@ -70,6 +119,8 @@ pub struct Opts {
     pub cert_warn_days: u32,
     /// VCF Operations: passwords expiring within this many days are reported.
     pub password_warn_days: u32,
+    /// vCenter: also collect the deeper configuration sheets (`deep`).
+    pub deep: bool,
     pub quiet: bool,
 }
 
@@ -126,6 +177,11 @@ pub struct Outcome {
     pub passwords_expired: usize,
     #[serde(skip_serializing_if = "is_zero")]
     pub passwords_expiring: usize,
+    /// JSON API sources: what was read ("12 segments", ...), and the Health sheet findings.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub findings: usize,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -210,6 +266,8 @@ async fn run_inner(t: Target, o: Arc<Opts>) -> Outcome {
         crate::vcd::collect(&t, &o, &dir, log.clone(), &mut out).await
     } else if o.source == Source::Vcfops {
         crate::vcfops::collect(&t, &o, &dir, log.clone(), &mut out).await
+    } else if o.source.is_api() {
+        crate::api::collect(&t, &o, &dir, log.clone(), &mut out).await
     } else {
         collect(&t, &o, &dir, log.clone(), &mut out).await
     };
@@ -217,7 +275,9 @@ async fn run_inner(t: Target, o: Arc<Opts>) -> Outcome {
     match res {
         Ok(()) => {
             out.status = if out.warnings.is_empty() { "ok".into() } else { "ok-with-warnings".into() };
-            if o.source == Source::Vcfops {
+            if o.source.is_api() {
+                log.info(format!("done in {:.1}s: {} -> {}", out.seconds, crate::api::done_line(&out), out.export.clone().or(out.csv_dir.clone()).unwrap_or_default()));
+            } else if o.source == Source::Vcfops {
                 log.info(format!(
                     "done in {:.1}s: {} VCF instances, {} domains, {} certificates, {} password accounts -> {}",
                     out.seconds,
@@ -339,8 +399,8 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
         let server = t.sdk_server();
         let api_version = sc.about.api_version.clone();
         let rest_fut = async {
-            if !o.tags && !vim::api_at_least(&api_version, "7.0") {
-                return (None, wcp::Wcp::default(), None);
+            if !o.tags && !o.deep && !vim::api_at_least(&api_version, "7.0") {
+                return (None, wcp::Wcp::default(), None, crate::api::Data::default());
             }
             let base = if t.port == 443 { format!("https://{host}") } else { format!("https://{host}:{}", t.port) };
             let api = match rest::Rest::login(&http, &base, &t.username, &t.password, &log).await {
@@ -354,11 +414,11 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
                     } else {
                         None
                     };
-                    return (None, wcp::Wcp::default(), w);
+                    return (None, wcp::Wcp::default(), w, crate::api::Data::default());
                 }
             };
             let tw = Instant::now();
-            let (tag_map, w) = futures::join!(
+            let (tag_map, w, deep_rest) = futures::join!(
                 async {
                     if !o.tags {
                         return None;
@@ -375,12 +435,15 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
                     let w = wcp::fetch(&api, &api_version, &log).await;
                     log.info(format!("Supervisor/VPC: {} ({} ms)", w.counts(), tw.elapsed().as_millis()));
                     w
+                },
+                async {
+                    if o.deep { crate::deep::rest_reads(&api, &log).await } else { crate::api::Data::default() }
                 }
             );
             api.logout().await;
-            (tag_map, w, None)
+            (tag_map, w, None, deep_rest)
         };
-        let (inv_res, (tag_map, wcp_data, rest_warning)) = futures::join!(inv::gather(&vim, &root, o.anon.as_deref(), &server), rest_fut);
+        let (inv_res, (tag_map, wcp_data, rest_warning, deep_rest)) = futures::join!(inv::gather(&vim, &root, o.anon.as_deref(), &server), rest_fut);
         let (mut inv, view) = inv_res?;
         if let Some(m) = tag_map {
             inv.tags = m;
@@ -430,7 +493,8 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
         let xlsx_path = dir.join(format!("{base}.xlsx"));
         let csv_dir = if o.csv { Some(dir.join(format!("{base}_csv"))) } else { None };
         // rust_xlsxwriter panics when it cannot create its temporary files: turn that into an error
-        let mut book = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Book::create(&xlsx_path, csv_dir.as_deref(), dir, &d, o.xlsx)))
+        let deep_defs: Vec<crate::writer::SheetDef> = if o.deep { crate::deep::layout().iter().map(|b| b.def()).collect() } else { Vec::new() };
+        let mut book = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Book::create_with(&xlsx_path, csv_dir.as_deref(), dir, &d, o.xlsx, deep_defs)))
             .map_err(|_| anyhow!("cannot create the workbook's temporary files in {} (disk full or too many open files?)", dir.display()))??;
         let mut health = Health::default();
 
@@ -491,6 +555,25 @@ async fn collect(t: &Target, o: &Opts, dir: &std::path::Path, log: Arc<Log>, out
         out.gpus = hosts.gpus.len();
         put(&mut book, Sheet::VHostGpu, gpu::host_rows(hosts.gpus, &gpu_users))?;
         put(&mut book, Sheet::VHostDisk, hosts.disks)?;
+        if o.deep {
+            events::phase(&vc, "configuration");
+            let tc = Instant::now();
+            let dd = crate::deep::gather(&vim, &inv, &hosts.raw, &log).await;
+            let dns_rows = crate::deep::dns(&t.server(), &dd).await;
+            let ctx = crate::api::Ctx { anon: o.anon.as_deref(), server: inv.server.clone(), version: String::new(), label: "VI SDK Server", cert_warn_days: o.cert_warn_days, now_ms: chrono::Utc::now().timestamp_millis() };
+            let built = crate::deep::build(&dd, &deep_rest, &dns_rows, &ctx, &inv.vc_uuid, o.anon.as_deref());
+            let base = book.extra_at();
+            for (i, b) in built.iter().enumerate() {
+                for r in &b.rows {
+                    book.row_at(base + i, r)?;
+                }
+            }
+            for (n, m, k) in crate::deep::findings(&dd, &deep_rest, &dns_rows, &ctx) {
+                health.add(&n, m, &k);
+            }
+            let summary: Vec<String> = built.iter().filter(|s| !s.rows.is_empty()).map(|s| format!("{} {}", s.name, s.rows.len())).collect();
+            log.info(format!("configuration: {} ({} ms)", summary.join(", "), tc.elapsed().as_millis()));
+        }
         let wr = wcp::rows(&wcp_data, &inv, o.anon.as_deref(), &mut health);
         put(&mut book, Sheet::VSupervisor, wr.supervisor)?;
         put(&mut book, Sheet::VSupervisorNet, wr.network)?;

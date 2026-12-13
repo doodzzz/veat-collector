@@ -122,6 +122,19 @@ pub struct Data {
     pub policies: Vec<Value>,
     pub groups: Vec<Value>,
     pub group_components: Vec<Value>,
+    /// Collectors (analytics nodes and cloud proxies) and their groups.
+    pub collectors: Vec<Value>,
+    pub collector_groups: Vec<Value>,
+    /// Installed solutions (management packs).
+    pub solutions: Vec<Value>,
+    /// Solution licenses, keys masked.
+    pub licenses: Vec<Value>,
+    /// Authentication sources, secret properties left out.
+    pub auth_sources: Vec<Value>,
+    /// Outbound notification plugins, secret settings left out.
+    pub outbound: Vec<Value>,
+    /// Management policies.
+    pub ops_policies: Vec<Value>,
     pub warnings: Vec<String>,
     pub service_calls: u64,
     pub service_bytes: u64,
@@ -238,6 +251,37 @@ pub async fn fetch(ops: &Ops, o: &Opts, key: &str, session: &Value) -> anyhow::R
     events::phase(key, "VCF Operations");
     d.node_status = ops.value("node status", "/api/deployment/node/status", None).await.unwrap_or(Value::Null);
     d.node_services = ops.value("node services", "/api/deployment/node/services/info", None).await.and_then(|v| v.get("service").and_then(|x| x.as_array()).cloned()).unwrap_or_default();
+
+    // ---------------- VCF Operations configuration: collectors, solutions, licenses,
+    // authentication sources, outbound plugins, policies
+    let list_of = |v: Option<Value>, keys: &[&str]| -> Vec<Value> {
+        let Some(mut v) = v else { return Vec::new() };
+        crate::api::clean(&mut v);
+        keys.iter().find_map(|k| v.get(*k).and_then(|x| x.as_array()).cloned()).unwrap_or_default()
+    };
+    d.collectors = list_of(ops.value("collectors", "/api/collectors", None).await, &["collector", "collectors"]);
+    d.collector_groups = list_of(ops.value("collector groups", "/api/collectorgroups", None).await, &["collectorGroups", "collectorGroup"]);
+    d.solutions = list_of(ops.value("solutions", "/api/solutions", None).await, &["solution", "solutions"]);
+    d.licenses = list_of(ops.value("licenses", "/api/deployment/licenses", None).await, &["solutionLicenses", "licenses"]);
+    d.auth_sources = list_of(ops.value("authentication sources", "/api/auth/sources", None).await, &["sources", "authSources"])
+        .into_iter()
+        .map(|mut a| {
+            if let Some(Value::Array(props)) = a.get_mut("property") {
+                props.retain(|p| !secret_prop(&text(p.get("name"))));
+            }
+            a
+        })
+        .collect();
+    d.outbound = list_of(ops.value("outbound plugins", "/api/alertplugins", None).await, &["notificationPluginInstances", "pluginInstances"])
+        .into_iter()
+        .map(|mut a| {
+            if let Some(Value::Array(vals)) = a.get_mut("configValues") {
+                vals.retain(|p| !secret_prop(&text(p.get("name"))));
+            }
+            a
+        })
+        .collect();
+    d.ops_policies = list_of(ops.value("policies", "/api/policies", None).await, &["policySummaries", "policies"]);
 
     // ---------------- management services registered in VCF Operations
     events::phase(key, "management services");

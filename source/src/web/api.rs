@@ -214,9 +214,10 @@ async fn meta(State(app): State<S>) -> Json<Value> {
     zones.sort();
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "sheets": schema::ALL.len(),
+        "sheets": schema::ALL.len() + crate::deep::layout().len(),
         "vcd_sheets": crate::vcd::sheets::layout().len(),
         "vcfops_sheets": crate::vcfops::sheets::layout().len(),
+        "api_sheets": crate::api::METAS.iter().map(|m| (m.source.key().to_string(), json!(crate::api::layout(m.source).len()))).collect::<serde_json::Map<String, Value>>(),
         "hostname": config::hostname(),
         "server_zone": server_zone(),
         "server_offset": chrono::Local::now().format("%:z").to_string(),
@@ -626,14 +627,16 @@ struct TemplateQ {
 }
 
 async fn template(Query(q): Query<TemplateQ>) -> Response {
-    let (name, body) = match q.source.as_str() {
-        "vcd" => ("vcd-template.csv", crate::input::VCD_TEMPLATE),
-        "vcfops" => ("vcfops-template.csv", crate::input::VCFOPS_TEMPLATE),
-        _ => ("vcenters-template.csv", crate::input::TEMPLATE),
+    let api_tpl = crate::collect::Source::from_key(&q.source).and_then(crate::api::meta).map(|m| (format!("{}-template.csv", m.source.key()), m.template));
+    let (name, body): (String, &str) = match (q.source.as_str(), api_tpl) {
+        ("vcd", _) => ("vcd-template.csv".into(), crate::input::VCD_TEMPLATE),
+        ("vcfops", _) => ("vcfops-template.csv".into(), crate::input::VCFOPS_TEMPLATE),
+        (_, Some((n, b))) => (n, b),
+        _ => ("vcenters-template.csv".into(), crate::input::TEMPLATE),
     };
     Response::builder()
         .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
-        .header(header::CONTENT_DISPOSITION, attachment(name))
+        .header(header::CONTENT_DISPOSITION, attachment(&name))
         .body(Body::from(body))
         .unwrap()
 }
@@ -875,10 +878,17 @@ async fn layout() -> Json<Value> {
         dvs_tags: ph("<tag categories>"),
         dvpg_tags: ph("<tag categories>"),
     };
-    let sheets: Vec<Value> = schema::ALL.iter().map(|s| json!({"sheet": s.name(), "columns": schema::headers(*s, &d)})).collect();
+    let mut sheets: Vec<Value> = schema::ALL.iter().map(|s| json!({"sheet": s.name(), "columns": schema::headers(*s, &d)})).collect();
+    let at = sheets.iter().position(|x| x["sheet"] == "vHealth").unwrap_or(sheets.len());
+    let deep: Vec<Value> = crate::deep::layout().into_iter().map(|b| json!({"sheet": b.name, "columns": b.headers})).collect();
+    sheets.splice(at..at, deep);
     let vcd: Vec<Value> = crate::vcd::sheets::layout().into_iter().map(|(n, h)| json!({"sheet": n, "columns": h})).collect();
     let vcfops: Vec<Value> = crate::vcfops::sheets::layout().into_iter().map(|(n, h)| json!({"sheet": n, "columns": h})).collect();
-    Json(json!({"product": schema::PRODUCT, "sheets": sheets, "vcd_sheets": vcd, "vcfops_sheets": vcfops}))
+    let api: serde_json::Map<String, Value> = crate::api::METAS
+        .iter()
+        .map(|m| (m.source.key().to_string(), Value::Array(crate::api::layout(m.source).into_iter().map(|(n, h)| json!({"sheet": n, "columns": h})).collect())))
+        .collect();
+    Json(json!({"product": schema::PRODUCT, "sheets": sheets, "vcd_sheets": vcd, "vcfops_sheets": vcfops, "api_sheets": api}))
 }
 
 // ------------------------------------------------------------------ web certificate

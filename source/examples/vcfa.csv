@@ -1,0 +1,3 @@
+fqdn,ip,username,password,port
+# collect with --source vcfa; VCF Automation, a provider account of the System organization (name@System)
+vcfa.example.local,10.0.0.60,svc-veat@System,ChangeMe!

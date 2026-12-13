@@ -61,8 +61,9 @@ pub fn named(dir: &Path, name: &str, ext: &str) -> Result<PathBuf> {
 #[derive(Serialize)]
 pub struct InputInfo {
     pub name: String,
-    /// What the list holds: `vcenter` (vCenter Servers), `vcd` (Cloud Director sites) or
-    /// `vcfops` (VCF Operations).
+    /// What the list holds: `vcenter` (vCenter Servers), `vcd` (Cloud Director sites), `vcfops`
+    /// (VCF Operations) or one of the JSON API sources (`nsx`, `sddcm`, `vcfa`, `avi`, `recovery`,
+    /// `logs`).
     pub source: String,
     pub vcenters: usize,
     pub size: u64,
@@ -80,13 +81,16 @@ pub struct InputRow {
     pub password: &'static str,
 }
 
-/// Normalised source name of a list: `vcenter`, `vcd` or `vcfops`.
+/// Normalised source name of a list: `vcenter`, `vcd`, `vcfops`, `nsx`, `sddcm`, `vcfa`, `avi`,
+/// `recovery` or `logs`.
 pub fn source_name(s: &str) -> Result<&'static str> {
-    match s.trim() {
-        "" | "vcenter" => Ok("vcenter"),
-        "vcd" => Ok("vcd"),
-        "vcfops" => Ok("vcfops"),
-        x => bail!("unknown source '{x}' (vcenter, vcd or vcfops)"),
+    let t = s.trim();
+    if t.is_empty() {
+        return Ok("vcenter");
+    }
+    match crate::collect::Source::from_key(t) {
+        Some(x) => Ok(x.key()),
+        None => bail!("unknown source '{t}' ({})", crate::collect::Source::ALL.iter().map(|x| x.key()).collect::<Vec<_>>().join(", ")),
     }
 }
 
@@ -95,6 +99,12 @@ pub fn source_label(s: &str) -> &'static str {
     match s {
         "vcd" => "Cloud Director sites",
         "vcfops" => "VCF Operations instances",
+        "nsx" => "NSX Managers",
+        "sddcm" => "SDDC Managers",
+        "vcfa" => "VCF Automation instances",
+        "avi" => "Avi Controllers",
+        "recovery" => "VCF Protection and Recovery sites",
+        "logs" => "VCF Operations for logs instances",
         _ => "vCenter Servers",
     }
 }
@@ -104,6 +114,12 @@ pub fn source_product(s: &str) -> &'static str {
     match s {
         "vcd" => "VMware Cloud Director",
         "vcfops" => "VCF Operations",
+        "nsx" => "NSX Manager",
+        "sddcm" => "SDDC Manager",
+        "vcfa" => "VCF Automation",
+        "avi" => "Avi Load Balancer",
+        "recovery" => "VCF Protection and Recovery",
+        "logs" => "VCF Operations for logs",
         _ => "vCenter Server",
     }
 }
@@ -371,14 +387,19 @@ mod tests {
     fn sources_and_templates() {
         assert_eq!(source_name("").unwrap(), "vcenter");
         assert_eq!(source_name(" vcfops ").unwrap(), "vcfops");
-        assert!(source_name("nsx").is_err());
+        assert_eq!(source_name("NSX").unwrap(), "nsx");
+        assert!(source_name("bogus").is_err());
+        assert_eq!(source_label("recovery"), "VCF Protection and Recovery sites");
         assert_eq!(source_label("vcfops"), "VCF Operations instances");
         assert_eq!(source_product("vcd"), "VMware Cloud Director");
         // the templates the web service hands out match the files installed with the release
         // and load with the collector's own rules
         let dir = std::env::temp_dir().join(format!("veatc-tpl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for (body, file, rows) in [(input::TEMPLATE, "vcenters.csv", 2), (input::VCD_TEMPLATE, "vcd.csv", 1), (input::VCFOPS_TEMPLATE, "vcfops.csv", 2)] {
+        let api_files: Vec<(String, &str, usize)> = crate::api::METAS.iter().map(|m| (format!("{}.csv", m.source.key()), m.template, m.template.lines().filter(|l| !l.starts_with('#')).count() - 1)).collect();
+        let mut all: Vec<(&str, &str, usize)> = vec![(input::TEMPLATE, "vcenters.csv", 2), (input::VCD_TEMPLATE, "vcd.csv", 1), (input::VCFOPS_TEMPLATE, "vcfops.csv", 2)];
+        all.extend(api_files.iter().map(|(f, b, n)| (*b, f.as_str(), *n)));
+        for (body, file, rows) in all {
             let shipped = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(file)).unwrap();
             assert_eq!(shipped, body, "examples/{file} differs from its template");
             let p = dir.join(file);

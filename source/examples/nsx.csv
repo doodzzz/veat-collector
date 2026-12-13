@@ -1,0 +1,4 @@
+fqdn,ip,username,password,port
+# collect with --source nsx; the NSX Manager cluster VIP (or one manager), an account with the Auditor role
+nsx-mgmt.example.local,10.0.0.40,audit,ChangeMe!
+nsx-wld01.example.local,,svc-veat@example.local,ChangeMe!

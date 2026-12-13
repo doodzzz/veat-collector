@@ -1,0 +1,3 @@
+fqdn,ip,username,password,port
+# collect with --source avi; the Avi Controller cluster address, an account with a read-only role on all tenants
+avi-ctrl.example.local,10.0.0.70,svc-veat,ChangeMe!

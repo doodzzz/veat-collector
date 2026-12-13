@@ -4,7 +4,9 @@ Generated from `veat-collector layout`. `<custom attributes>` and `<tag categori
 
 The inventory sheets (vInfo to vFileInfo, vHealth and vMetaData) are the layout VEAT imports: sheet names, column names, order, units and value conventions are fixed so that VEAT reads the workbook without changes. The GPU sheets (vHostGPU and vVMGPU, since 1.6.0) come from the hosts' PCI devices and graphics configuration and the VMs' devices; they are empty when there are no GPUs. vNIC has six columns more since 1.6.0 (adapter model, vendor and PCI IDs, before the VI SDK columns). vHostDisk (since 1.7.0) lists each host's local disks and NVMe devices, and vHost has three memory tiering columns more since 1.7.0 (after `Memory Tiering Type`). The Supervisor and VPC sheets (vSupervisor to vIPBlock, since 1.3.0) come from vCenter's vSphere Automation REST API; they are empty when the vCenter has no Supervisor or NSX VPCs, or is too old for the API (see each sheet). Importers that do not know them skip them.
 
-A VMware Cloud Director collection (`--source vcd`, since 1.8.0) and a VCF Operations collection (`--source vcfops`, since 1.10.0) write different workbooks; they are described at the end, under *Cloud Director workbook* and *VCF Operations workbook*.
+The configuration sheets (vClusterConfig to vDNS, since 1.11.0) describe how the clusters, switches, hosts, vSAN, storage policies, the vCenter appliance and its permissions are set up, for as-built (low-level design) reports; `--exclude-configuration` leaves them empty.
+
+A VMware Cloud Director collection (`--source vcd`, since 1.8.0), a VCF Operations collection (`--source vcfops`, since 1.10.0) and the NSX Manager, SDDC Manager, VCF Automation, Avi Load Balancer, VCF Protection and Recovery and VCF Operations for logs collections (`--source nsx|sddcm|vcfa|avi|recovery|logs`, since 1.11.0) write different workbooks; they are described at the end.
 
 ## vInfo
 
@@ -238,11 +240,107 @@ One row per VPC connectivity profile. `Transit gateway` is the NSX path of the p
 
 One row per IP block per project and kind: the project's external IPv4 blocks and the external and private transit gateway blocks of its VPC connectivity profiles. `Ranges` and `Available ranges` as `first-last`. Used and available IP counts as NSX reports them.
 
+## vClusterConfig
+
+38 columns: `Cluster` · `Datacenter` · `Hosts` · `HA enabled` · `Host monitoring` · `Admission control` · `Admission control policy` · `Failover CPU %` · `Failover memory %` · `Host failures tolerated` · `Percentages computed` · `Failover hosts` · `VM restart priority` · `Host isolation response` · `VM component protection` · `APD response` · `PDL response` · `VM monitoring` · `Heartbeat datastore policy` · `Proactive HA` · `Proactive HA behavior` · `DRS enabled` · `DRS automation` · `DRS migration threshold` · `VM automation overrides` · `Scalable shares` · `Predictive DRS` · `DPM enabled` · `DPM automation` · `EVC mode` · `vSAN enabled` · `Rules` · `VM/host groups` · `HA VM overrides` · `DRS VM overrides` · `Image managed (vLCM)` · `VI SDK UUID` · `VI SDK Server`
+
+One row per cluster from its configuration (`configurationEx`, `summary`): HA admission control policy and its values, restart priority, isolation, VM component protection (APD/PDL), VM monitoring, heartbeat datastore policy, proactive HA, DRS automation and threshold, scalable shares, predictive DRS, DPM, the EVC mode, vSAN, the number of rules, groups and VM overrides, and whether the cluster is managed by a vLCM image (from `vClusterImage`).
+
+## vClusterRule
+
+9 columns: `Cluster` · `Rule` · `Type` · `Members` · `Enabled` · `Mandatory` · `User created` · `VI SDK UUID` · `VI SDK Server`
+
+One row per DRS rule: VM-VM affinity and anti-affinity with their VMs, VM-host rules as `<VM group> must|should (not) run on <host group>`, VM dependency rules.
+
+## vClusterGroup
+
+7 columns: `Cluster` · `Group` · `Type` · `Members count` · `Members` · `VI SDK UUID` · `VI SDK Server`
+
+One row per DRS VM group and host group with its members.
+
+## vClusterImage
+
+10 columns: `Cluster` · `ESX base image` · `Vendor add-on` · `Components` · `Firmware and drivers` · `Solutions` · `Compliance` · `Compliance checked` · `VI SDK UUID` · `VI SDK Server`
+
+One row per image-managed cluster (vSphere Automation API `esx/settings/clusters/{cluster}/software`): ESX base image, vendor add-on, components, firmware and driver packages, solutions, and the last compliance result.
+
+## vDSConfig
+
+18 columns: `Switch` · `Datacenter` · `Version` · `MTU` · `Uplinks` · `Hosts` · `Network I/O control` · `NIOC version` · `Multicast filtering` · `Discovery protocol` · `LACP API` · `LACP groups` · `VLAN and MTU health check` · `Teaming health check` · `Network offloading` · `Contact` · `VI SDK UUID` · `VI SDK Server`
+
+One row per distributed switch: version, MTU, uplink names, hosts, network I/O control and its version, multicast filtering, discovery protocol, LACP groups, health checks, network offloading.
+
+## vDSTraffic
+
+8 columns: `Switch` · `Traffic type` · `Shares level` · `Shares` · `Reservation (Mbit/s)` · `Limit (Mbit/s)` · `VI SDK UUID` · `VI SDK Server`
+
+One row per system traffic type of each distributed switch's network I/O control: shares level and value, reservation and limit (Mbit/s; empty when unlimited).
+
+## vHostConfig
+
+44 columns: `Host` · `Cluster` · `Version` · `NTP servers` · `NTP service` · `PTP service` · `Time zone` · `DNS servers` · `Search domains` · `Domain` · `Host name` · `DNS from DHCP` · `Syslog servers` · `Log directory` · `Scratch configured` · `Scratch current` · `SSH` · `ESXi Shell` · `SNMP` · `Shell idle timeout (s)` · `Shell timeout (s)` · `DCUI timeout (s)` · `Suppress shell warning` · `Lockdown mode` · `Account lock failures` · `Account unlock time (s)` · `Password quality` · `Managed object browser` · `Block guest BPDU` · `Page sharing salting` · `Power policy` · `TPM supported` · `TPM version` · `Encryption state` · `Subject` · `Issuer` · `Valid from` · `Valid to` · `Days to expiry` · `Expiry state` · `Certificate status` · `vSAN fault domain` · `VI SDK UUID` · `VI SDK Server`
+
+One row per host: NTP servers and service, PTP, time zone, DNS servers, search domains and host name, syslog servers, log directory, scratch location, SSH, ESXi Shell and SNMP services (`running (policy)`), shell and DCUI timeouts, lockdown mode, account lockout and password quality, the managed object browser, BPDU filter, page sharing salting, power policy, TPM, encryption state, the host certificate (subject, issuer, validity, days to expiry, state) and the vSAN fault domain. Advanced options are read in one bulk call each; options a host does not have stay empty.
+
+## vVmkService
+
+9 columns: `Host` · `Cluster` · `Device` · `Port group` · `TCP/IP stack` · `Services` · `MTU` · `VI SDK UUID` · `VI SDK Server`
+
+One row per VMkernel adapter: port group (distributed port groups by name), TCP/IP stack, MTU and the services enabled on it (Management, vMotion, Provisioning, vSAN, vSphere Replication, ...).
+
+## vNicNeighbor
+
+13 columns: `Host` · `Cluster` · `Physical NIC` · `Protocol` · `Switch` · `Switch port` · `Port description` · `Switch address` · `Platform` · `VLAN` · `MTU` · `VI SDK UUID` · `VI SDK Server`
+
+One row per physical NIC and discovery protocol (`QueryNetworkHint`): the switch, port, port description, address, platform, VLAN and MTU it reports over LLDP or CDP. Needs `Host.Config.Network`; without it the sheet stays empty (one log line).
+
+## vSanCluster
+
+19 columns: `Cluster` · `Architecture` · `Deduplication` · `Compression` · `Data-at-rest encryption` · `Key provider` · `Data-in-transit encryption` · `Auto-claim disks` · `File service` · `iSCSI target` · `Guest TRIM/UNMAP` · `Stretched or two-node` · `Witness host` · `Preferred fault domain` · `Fault domains` · `Health` · `Health issues` · `VI SDK UUID` · `VI SDK Server`
+
+One row per vSAN cluster (vSAN management API at `/vsanHealth`): architecture (ESA/OSA), deduplication, compression, data-at-rest and in-transit encryption with the key provider, auto-claim, file service, iSCSI, guest TRIM/UNMAP, stretched or two-node with the witness and preferred fault domain, fault domains, and the health summary with the groups that are not green.
+
+## vStoragePolicy
+
+9 columns: `Policy` · `Category` · `Rules` · `Default` · `System created` · `Description` · `ID` · `VI SDK UUID` · `VI SDK Server`
+
+One row per storage policy (storage policy API at `/pbm/sdk`): category, the rule sets as `<rule set>: <namespace>.<capability>=<value>; ...`, whether it is the default, the system-created type, description and ID.
+
+## vCenterConfig
+
+27 columns: `Version` · `Build` · `Appliance type` · `Host name` · `DNS servers` · `DNS mode` · `Search domains` · `NTP servers` · `Time synchronization` · `Time zone` · `Syslog forwarding` · `Backup location` · `Backup schedule` · `Backups kept` · `Backup schedule enabled` · `Health` · `SSH enabled` · `FIPS mode` · `Topology nodes` · `Subject` · `Issuer` · `Valid from` · `Valid to` · `Days to expiry` · `Expiry state` · `VI SDK UUID` · `VI SDK Server`
+
+One row from the vCenter appliance API: version, build, type, host name, DNS, NTP and time synchronisation, time zone, syslog forwarding, the file-based backup schedule, health, SSH, FIPS, the topology node count and the machine SSL certificate. Most of it needs more than the Read-only role; what the account may not read stays empty (one log line).
+
+## vCenterNode
+
+7 columns: `Node` · `Type` · `Domain` · `Replication partners` · `Client affinity` · `VI SDK UUID` · `VI SDK Server`
+
+One row per node of the vCenter topology (`vcenter/topology/nodes`): type, SSO domain, replication partners, client affinity.
+
+## vRole
+
+9 columns: `Role` · `Name` · `Role ID` · `System role` · `Privileges` · `Summary` · `Privileges (first 40)` · `VI SDK UUID` · `VI SDK Server`
+
+One row per role: label, name, ID, whether it is a system role, the number of privileges, its summary and its first 40 privileges.
+
+## vPermission
+
+8 columns: `Object` · `Object type` · `Principal` · `Group` · `Role` · `Propagate` · `VI SDK UUID` · `VI SDK Server`
+
+One row per permission (`RetrieveAllPermissions`): the object and its type, the principal, whether it is a group, the role and whether it propagates.
+
+## vDNS
+
+9 columns: `Name` · `Kind` · `Address` · `Forward lookup` · `Forward matches` · `Reverse lookup` · `Reverse matches` · `VI SDK UUID` · `VI SDK Server`
+
+One row for vCenter and each host: the address vCenter uses for it (the management VMkernel address), what the forward lookup returns, the reverse lookup of the address, and whether both match. The lookups use the resolver of the machine the collector runs on, which may differ from the hosts' own DNS servers.
+
 ## vHealth
 
 5 columns: `Name` · `Message` · `Message type` · `VI SDK Server` · `VI SDK UUID`
 
-Computed by the collector from 27 health checks (snapshots, CD-ROM/floppy connected, VMware Tools, guest disk and datastore free space, vCPUs per core, VMs per datastore, inconsistent folder names, consolidation, multipath state, NTP, SSH/ESXi shell, VM/host/cluster configuration issues, performance tips, certificate expiry, zombie files with --get-file-info, Supervisors not RUNNING or not READY, vSphere Namespaces in ERROR). Thresholds are options (`--health-*`). Message wording may differ in detail from other tools that produce this layout.
+Computed by the collector from 27 health checks (snapshots, CD-ROM/floppy connected, VMware Tools, guest disk and datastore free space, vCPUs per core, VMs per datastore, inconsistent folder names, consolidation, multipath state, NTP, SSH/ESXi shell, VM/host/cluster configuration issues, performance tips, certificate expiry, zombie files with --get-file-info, Supervisors not RUNNING or not READY, vSphere Namespaces in ERROR; since 1.11.0 also vSAN health not green, vLCM image not compliant, and DNS forward or reverse lookups that do not match). Thresholds are options (`--health-*`). Message wording may differ in detail from other tools that produce this layout.
 
 ## vMetaData
 
@@ -252,7 +350,7 @@ The collector's version (e.g. `1.3` / `1.3.0`), the creation time and the server
 
 ## Cloud Director workbook (since 1.8.0)
 
-Generated from `veat-collector layout --source vcd`. A Cloud Director collection (`--source vcd`) writes `VEAT-Collector_vcd_export_<Cloud Director>_YYYY-MM-DD_HH.MM.SS.xlsx` with these 48 sheets in this order (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet in `VEAT-Collector_vcd_export_<Cloud Director>_YYYY-MM-DD_HH.MM.SS_csv/`). Formatting is the same as the vCenter workbook. Every sheet ends with `VCD Server`, the Cloud Director name as typed in the list. Objects are named, not shown as URNs. Rows are sorted by their first three columns, except `vcdSettings`, `vcdOrgSettings`, `vcdNatRule`, `vcdFirewallRule` and `vcdDfwRule`, which keep Cloud Director's order. VEAT does not import this workbook yet.
+Generated from `veat-collector layout --source vcd`. A Cloud Director collection (`--source vcd`) writes `VEAT-Collector_vcd_export_<Cloud Director>_YYYY-MM-DD_HH.MM.SS.xlsx` with these 48 sheets in this order (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet in `VEAT-Collector_vcd_export_<Cloud Director>_YYYY-MM-DD_HH.MM.SS_csv/`). Formatting is the same as the vCenter workbook. Every sheet ends with `VCD Server`, the Cloud Director name as typed in the list. Objects are named, not shown as URNs. Rows are sorted by their first three columns, except `vcdSettings`, `vcdOrgSettings`, `vcdNatRule`, `vcdFirewallRule` and `vcdDfwRule`, which keep Cloud Director's order. VEAT imports this workbook (since VEAT 1.11.0).
 
 Sizes are in MiB and frequencies in MHz, as Cloud Director reports them. Dates are in the collector's time zone. Fields that a Cloud Director release does not have stay empty.
 
@@ -546,7 +644,7 @@ One row: the Cloud Director, its version, the API version, the collector version
 
 ## VCF Operations workbook (since 1.10.0)
 
-Generated from `veat-collector layout --source vcfops`. A VCF Operations collection (`--source vcfops`, VCF Operations 9.1 or later) writes `VEAT-Collector_vcfops_export_<VCF Operations>_YYYY-MM-DD_HH.MM.SS.xlsx` with these 19 sheets in this order (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet in `VEAT-Collector_vcfops_export_<VCF Operations>_YYYY-MM-DD_HH.MM.SS_csv/`). Formatting is the same as the vCenter workbook. Every sheet ends with `VCF Operations`, its address as typed in the list (with `:<port>` when not 443). Rows are sorted by their first three columns, except `vcfopsCertificate` and `vcfopsPassword` (soonest expiry first), `vcfopsReleaseVersion` (Fleet Lifecycle's order) and `vcfopsMgmtService` (fleet-level services first, then instance-level, then the rest). VEAT does not import this workbook yet.
+Generated from `veat-collector layout --source vcfops`. A VCF Operations collection (`--source vcfops`, VCF Operations 9.1 or later) writes `VEAT-Collector_vcfops_export_<VCF Operations>_YYYY-MM-DD_HH.MM.SS.xlsx` with these 25 sheets in this order (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet in `VEAT-Collector_vcfops_export_<VCF Operations>_YYYY-MM-DD_HH.MM.SS_csv/`). Formatting is the same as the vCenter workbook. Every sheet ends with `VCF Operations`, its address as typed in the list (with `:<port>` when not 443). Rows are sorted by their first three columns, except `vcfopsCertificate` and `vcfopsPassword` (soonest expiry first), `vcfopsReleaseVersion` (Fleet Lifecycle's order) and `vcfopsMgmtService` (fleet-level services first, then instance-level, then the rest). VEAT imports this workbook (since VEAT 1.12.0).
 
 Dates are in the collector's time zone; days are whole days counted from the collection time. Fields that VCF Operations or Fleet Lifecycle does not report stay empty. Since 1.10.1 the instances, domains, components and management services come from VCF Operations' own inventory, and since 1.10.2 the component nodes too; Fleet Lifecycle adds its own columns and rows when it answers (`vcfopsReleaseVersion` and the SDDC Lifecycle columns of `vcfopsInstance` depend on it). Each Fleet Lifecycle list is read on its own; failures are named in one warning and on `vcfopsSite`.
 
@@ -659,6 +757,42 @@ One row per resource of the VCF related adapters in VCF Operations (VMware Cloud
 
 One row per property of those resources (`/api/resources/properties`), sorted by kind, resource and property. Properties that are or hold a password, secret or token (by the last part of their name) are left out; properties that only mention one, such as days until a password expires, are kept.
 
+### vcfopsCollector
+
+9 columns: `Collector` · `Host` · `State` · `Version` · `Local (analytics node)` · `Last heartbeat` · `Collector groups` · `ID` · `VCF Operations`
+
+One row per collector (`/api/collectors`): analytics nodes (`Local`) and cloud proxies, with host, state, version, last heartbeat and the collector groups it belongs to.
+
+### vcfopsSolution
+
+7 columns: `Solution` · `Version` · `Vendor` · `Adapter kinds` · `Description` · `ID` · `VCF Operations`
+
+One row per installed solution (management pack, `/api/solutions`): version, vendor, adapter kinds.
+
+### vcfopsLicense
+
+7 columns: `License key` · `Edition` · `Capacity` · `Usage` · `Expiry` · `Solution` · `VCF Operations`
+
+One row per solution license (`/api/deployment/licenses`): the key masked to its last group, edition, capacity, usage, expiry. VCF 9 subscription entitlements may not be listed here.
+
+### vcfopsAuthSource
+
+6 columns: `Source` · `Type` · `Host` · `Base DN` · `ID` · `VCF Operations`
+
+One row per authentication source (`/api/auth/sources`): name, type, host and base DN; password properties are left out.
+
+### vcfopsOutbound
+
+5 columns: `Plugin` · `Type` · `Enabled` · `Settings` · `VCF Operations`
+
+One row per outbound plugin instance (`/api/alertplugins`): name, type, enabled and its settings; secret settings are left out.
+
+### vcfopsPolicy
+
+6 columns: `Policy` · `Default` · `Description` · `Last modified` · `ID` · `VCF Operations`
+
+One row per policy (`/api/policies`): whether it is the default policy, description, last change.
+
 ### vcfopsHealth
 
 5 columns: `Name` · `Kind` · `Instance` · `Message` · `VCF Operations`
@@ -670,3 +804,688 @@ One row per finding: what it concerns, its kind, the instance and the message. S
 8 columns: `VCF Operations version` · `VEAT-Collector version` · `xlsx creation datetime` · `Time zone` · `Anonymized` · `Certificate warning (days)` · `Password warning (days)` · `VCF Operations`
 
 One row: the VCF Operations version, the collector version, creation time, time zone, whether the workbook is anonymized, and the two warning windows of the run.
+
+## NSX Manager workbook (since 1.11.0)
+
+Generated from `veat-collector layout --source nsx`. A NSX Manager collection (`--source nsx`, NSX 4.x and VCF 9 NSX, an account with the Auditor role) writes `VEAT-Collector_nsx_export_<server>_YYYY-MM-DD_HH.MM.SS.xlsx` with these 36 sheets in this order (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet). Formatting is the same as the vCenter workbook. Every sheet ends with `NSX Manager`, the server as typed in the list (with `:<port>` when not 443). Rows are sorted by their first three columns unless a sheet says otherwise. Secrets (passwords, private keys, tokens, passphrases) are dropped from every answer before anything is written, and license keys are masked to their last group. VEAT imports this workbook (since VEAT 1.13.0).
+
+### nsxManager
+
+27 columns: `NSX version` · `Node version` · `Cluster ID` · `Manager nodes` · `Cluster status` · `Management cluster status` · `Control cluster status` · `Cluster VIP` · `VIP FQDN` · `Publish FQDNs` · `Time zone` · `NTP servers` · `DNS servers` · `DNS search domains` · `Syslog exporters` · `Backup enabled` · `Backup schedule` · `Backup target` · `Backup protocol` · `Last backup` · `Last backup succeeded` · `Last backup error` · `VMware Identity Manager` · `Identity Manager host` · `LDAP identity sources` · `Compute managers` · `NSX Manager`
+
+One row: version, cluster ID, node count and status, VIP, publish FQDNs, time zone, NTP, DNS, syslog exporters, backup configuration and the last backup, identity providers, compute managers.
+
+### nsxManagerNode
+
+6 columns: `Node` · `IP address` · `Node ID` · `Roles` · `Status` · `NSX Manager`
+
+One row per manager node: FQDN, management IP, ID, roles, status.
+
+### nsxComputeManager
+
+12 columns: `Name` · `Server` · `Type` · `Version` · `Connection` · `Registration` · `Trust (OIDC provider)` · `Service account` · `Access level` · `Multi NSX` · `Thumbprint` · `NSX Manager`
+
+One row per compute manager with its connection and registration status, version, trust (OIDC), service account and access level.
+
+### nsxTransportZone
+
+8 columns: `Name` · `Type` · `Default` · `Uplink teaming policies` · `Nested NSX` · `Description` · `ID` · `NSX Manager`
+
+One row per transport zone: type, default, uplink teaming policy names.
+
+### nsxUplinkProfile
+
+9 columns: `Name` · `Teaming policy` · `Active uplinks` · `Standby uplinks` · `Named teamings` · `Transport VLAN` · `MTU` · `LAGs` · `NSX Manager`
+
+One row per uplink profile: default teaming policy with active and standby uplinks, named teamings, transport VLAN, MTU, LAGs.
+
+### nsxSwitchProfile
+
+4 columns: `Name` · `Type` · `Settings` · `NSX Manager`
+
+One row per other host switch profile (LLDP, NIOC, ...).
+
+### nsxTransportNodeProfile
+
+11 columns: `Profile` · `Host switch` · `Switch type` · `Mode` · `VDS ID` · `Transport zones` · `Profiles` · `Uplink mapping` · `TEP addressing` · `Applied to clusters` · `NSX Manager`
+
+One row per host switch of each transport node profile: switch type and mode, VDS, transport zones, profiles, uplink mapping, TEP addressing, and the clusters it is applied to.
+
+### nsxIpPool
+
+9 columns: `Pool` · `Subnet` · `CIDR` · `Gateway` · `Ranges` · `DNS servers` · `DNS suffix` · `Type` · `NSX Manager`
+
+One row per IP pool subnet: CIDR, gateway, ranges, DNS.
+
+### nsxHostNode
+
+11 columns: `Host` · `Cluster` · `Management IP` · `OS` · `OS version` · `Host switches` · `Transport zones` · `TEP IPs` · `State` · `Deployment state` · `NSX Manager`
+
+One row per host transport node: host, cluster, management IP, OS, host switches, transport zones, TEP IPs, state. Host names and addresses are anonymized with `--anonymize`.
+
+### nsxEdgeNode
+
+22 columns: `Edge node` · `Host name` · `Edge cluster` · `Form factor` · `Management IP` · `Default gateway` · `vCenter` · `Compute (cluster)` · `Datastore` · `Management network` · `Data networks` · `Host switches` · `Transport zones` · `Uplink profiles` · `TEP IPs` · `DNS servers` · `NTP servers` · `Search domains` · `SSH enabled` · `State` · `Deployment state` · `NSX Manager`
+
+One row per edge node: edge cluster, form factor, management IP and gateway, vCenter, cluster, datastore and networks it runs on, host switches with their NICs, transport zones, uplink profiles, TEP IPs, DNS, NTP, SSH, state.
+
+### nsxEdgeCluster
+
+8 columns: `Name` · `Members` · `Edge nodes` · `Deployment type` · `Member type` · `Profiles` · `ID` · `NSX Manager`
+
+One row per edge cluster with its members.
+
+### nsxTier0
+
+18 columns: `Name` · `Type` · `Parent tier-0 (VRF)` · `HA mode` · `Failover mode` · `Edge cluster` · `Preferred edges` · `BGP enabled` · `Local AS` · `ECMP` · `Inter-SR iBGP` · `Graceful restart` · `Transit subnets` · `Internal transit subnets` · `Route redistribution` · `Route distinguisher` · `ID` · `NSX Manager`
+
+One row per tier-0 gateway or VRF: HA and failover mode, edge cluster, BGP (local AS, ECMP, inter-SR iBGP, graceful restart), transit subnets, route redistribution, route distinguisher.
+
+### nsxTier0Interface
+
+10 columns: `Gateway` · `Interface` · `Type` · `Addresses` · `Edge node` · `Segment` · `Access VLAN` · `MTU` · `uRPF` · `NSX Manager`
+
+One row per tier-0 interface: type, addresses, edge node, segment, VLAN, MTU, uRPF.
+
+### nsxBgpNeighbor
+
+15 columns: `Gateway` · `Neighbor` · `Remote AS` · `Source addresses` · `BFD` · `BFD interval (ms)` · `BFD multiplier` · `Keep alive (s)` · `Hold down (s)` · `Max hop limit` · `Allow AS in` · `Graceful restart` · `Route filters` · `Description` · `NSX Manager`
+
+One row per BGP neighbour: remote AS, source addresses, BFD, timers, hop limit, route filters. Passwords are never read into the workbook.
+
+### nsxStaticRoute
+
+5 columns: `Gateway` · `Network` · `Next hops` · `Name` · `NSX Manager`
+
+One row per tier-0 static route with its next hops.
+
+### nsxTier1
+
+11 columns: `Name` · `Tier-0` · `Edge cluster` · `HA mode` · `Failover mode` · `Route advertisement` · `Pool allocation` · `Standby relocation` · `Type` · `ID` · `NSX Manager`
+
+One row per tier-1 gateway: tier-0, edge cluster, HA and failover mode, route advertisement, pool allocation.
+
+### nsxSegment
+
+13 columns: `Name` · `Type` · `Transport zone` · `Connected to` · `VLAN IDs` · `Gateway / subnets` · `DHCP ranges` · `Replication mode` · `Teaming policy` · `Admin state` · `Overlay ID (VNI)` · `ID` · `NSX Manager`
+
+One row per segment: type, transport zone, connected gateway, VLANs, gateway or subnets, DHCP ranges, replication mode, teaming policy, VNI.
+
+### nsxGatewayConnection
+
+9 columns: `Name` · `Kind` · `Tier-0` · `VLAN` · `Gateway addresses` · `Aggregate routes` · `Advertise outbound filters` · `ID` · `NSX Manager`
+
+One row per external connection (gateway connection on a tier-0, or distributed VLAN connection).
+
+### nsxIpBlock
+
+9 columns: `Name` · `Project` · `CIDRs` · `Visibility` · `Ranges` · `Excluded` · `Subnet exclusive` · `ID` · `NSX Manager`
+
+One row per IP block (infrastructure and project): CIDRs, visibility, ranges, exclusions.
+
+### nsxProject
+
+10 columns: `Name` · `Short ID` · `Tier-0s` · `Edge clusters` · `External IP blocks` · `External connections` · `Default DFW rules` · `VPCs` · `ID` · `NSX Manager`
+
+One row per project: tier-0s, edge clusters, external IP blocks and connections, default DFW rules, VPC count.
+
+### nsxTransitGateway
+
+8 columns: `Project` · `Name` · `Default` · `Transit subnets` · `Attachments` · `High availability` · `ID` · `NSX Manager`
+
+One row per transit gateway with its attachments.
+
+### nsxVpcProfile
+
+10 columns: `Project` · `Name` · `Transit gateway` · `External IP blocks` · `Private TGW IP blocks` · `Service gateway` · `Default outbound NAT` · `Edge cluster` · `Default` · `NSX Manager`
+
+One row per VPC connectivity profile: transit gateway, external and private TGW IP blocks, service gateway and default outbound NAT.
+
+### nsxVpc
+
+10 columns: `Project` · `Name` · `Short ID` · `Private IPs` · `Connectivity profile` · `Load balancer` · `IP address type` · `Subnets` · `ID` · `NSX Manager`
+
+One row per VPC: private IPs, connectivity profile, load balancer, subnet count.
+
+### nsxVpcSubnet
+
+10 columns: `Project` · `VPC` · `Subnet` · `Access mode` · `CIDR` · `Size` · `DHCP` · `VLAN extension` · `ID` · `NSX Manager`
+
+One row per VPC subnet: access mode, CIDR, size, DHCP, VLAN extension.
+
+### nsxDfwPolicy
+
+9 columns: `Policy` · `Category` · `Sequence` · `Applied to` · `Stateful` · `TCP strict` · `Locked` · `Rules` · `NSX Manager`
+
+One row per distributed firewall policy in NSX order: category, sequence, applied to, stateful, TCP strict, locked, rule count.
+
+### nsxDfwRule
+
+14 columns: `Policy` · `Category` · `Rule` · `Sequence` · `Sources` · `Destinations` · `Services` · `Applied to` · `Action` · `Direction` · `Logged` · `Disabled` · `Rule ID` · `NSX Manager`
+
+One row per distributed firewall rule in NSX order: sources, destinations, services, applied to, action, direction, logging.
+
+### nsxGatewayRule
+
+14 columns: `Policy` · `Category` · `Rule` · `Sequence` · `Sources` · `Destinations` · `Services` · `Applied to` · `Action` · `Direction` · `Logged` · `Disabled` · `Rule ID` · `NSX Manager`
+
+One row per gateway firewall rule, same columns.
+
+### nsxGroup
+
+5 columns: `Group` · `Criteria` · `Group type` · `Description` · `NSX Manager`
+
+One row per group with its criteria.
+
+### nsxNatRule
+
+13 columns: `Gateway` · `Tier` · `Rule` · `Action` · `Sequence` · `Source` · `Destination` · `Translated` · `Translated ports` · `Firewall match` · `Enabled` · `Logging` · `NSX Manager`
+
+One row per user NAT rule on tier-0 and tier-1 gateways.
+
+### nsxCertificate
+
+10 columns: `Name` · `Used by` · `Subject` · `Issuer` · `Valid from` · `Valid to` · `Days to expiry` · `Expiry state` · `ID` · `NSX Manager`
+
+One row per certificate (never the private key): where it is used, subject, issuer, validity, days to expiry, state.
+
+### nsxLicense
+
+10 columns: `Description` · `License key` · `Capacity type` · `Quantity` · `Expiry` · `Evaluation` · `Expired` · `Product version` · `Features` · `NSX Manager`
+
+One row per license, the key masked to its last group.
+
+### nsxRoleBinding
+
+6 columns: `Name` · `Type` · `Identity source` · `Roles` · `Roles per project` · `NSX Manager`
+
+One row per role binding: user, group or principal identity, identity source, roles (also per project).
+
+### nsxIdentitySource
+
+7 columns: `Name` · `Type` · `Domain` · `Base DN` · `Servers` · `Alternative domains` · `NSX Manager`
+
+One row per LDAP identity source.
+
+### nsxAlarm
+
+9 columns: `Feature` · `Event` · `Severity` · `Node` · `Entity` · `Description` · `Last reported` · `Status` · `NSX Manager`
+
+One row per open alarm in NSX order.
+
+### nsxHealth
+
+5 columns: `Name` · `Kind` · `Severity` · `Message` · `NSX Manager`
+
+One row per finding: what it concerns, its kind, severity (Critical, Warning, Info) and the message, followed by the reads that failed.
+
+### nsxMetaData
+
+8 columns: `NSX Manager version` · `VEAT-Collector version` · `xlsx creation datetime` · `Time zone` · `Anonymized` · `Account` · `Certificate warning (days)` · `NSX Manager`
+
+One row: the product version, the collector version, creation time, time zone, whether the workbook is anonymized, the account and the certificate warning window.
+
+## SDDC Manager workbook (since 1.11.0)
+
+Generated from `veat-collector layout --source sddcm`. A SDDC Manager collection (`--source sddcm`, VCF 5.x and 9.x, an SSO account with the VIEWER role) writes `VEAT-Collector_sddcm_export_<server>_YYYY-MM-DD_HH.MM.SS.xlsx` with these 19 sheets in this order (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet). Formatting is the same as the vCenter workbook. Every sheet ends with `SDDC Manager`, the server as typed in the list (with `:<port>` when not 443). Rows are sorted by their first three columns unless a sheet says otherwise. Secrets (passwords, private keys, tokens, passphrases) are dropped from every answer before anything is written, and license keys are masked to their last group. VEAT imports this workbook (since VEAT 1.13.0).
+
+### sddcmManager
+
+21 columns: `SDDC Manager version` · `FQDN` · `IP address` · `DNS servers` · `NTP servers` · `Proxy enabled` · `Proxy` · `Depot account` · `Depot account status` · `Offline depot` · `Offline depot host` · `Backup target` · `Backup protocol` · `Backup schedule` · `Backups kept` · `Certificate authorities` · `Workload domains` · `Clusters` · `Hosts` · `Unassigned hosts` · `SDDC Manager`
+
+One row: version, FQDN and IP, DNS, NTP, proxy, depot account and offline depot, backup target, protocol, schedule and retention, certificate authorities, and the domain, cluster and host counts (unassigned hosts too).
+
+### sddcmService
+
+4 columns: `Service` · `Version` · `Status` · `SDDC Manager`
+
+One row per VCF service with version and status.
+
+### sddcmDomain
+
+11 columns: `Domain` · `Type` · `Status` · `vCenter` · `NSX Manager` · `Clusters` · `SSO domain` · `Management SSO domain` · `Upgrade state` · `ID` · `SDDC Manager`
+
+One row per workload domain: type, status, vCenter, NSX Manager, cluster count, SSO domain.
+
+### sddcmCluster
+
+11 columns: `Cluster` · `Domain` · `Hosts` · `Primary datastore` · `Datastore type` · `Default cluster` · `Stretched` · `Image based (vLCM)` · `Status` · `ID` · `SDDC Manager`
+
+One row per cluster: domain, hosts, primary datastore and type, default, stretched, image based.
+
+### sddcmVds
+
+10 columns: `Cluster` · `Distributed switch` · `MTU` · `Uplinks` · `Used by NSX` · `NSX mode` · `NSX transport zones` · `Network I/O control` · `Port groups` · `SDDC Manager`
+
+One row per distributed switch of each cluster: MTU, uplinks, NSX use and mode, transport zones, network I/O control shares.
+
+### sddcmPortGroup
+
+9 columns: `Cluster` · `Distributed switch` · `Port group` · `Traffic` · `Active uplinks` · `Standby uplinks` · `Teaming policy` · `VLAN` · `SDDC Manager`
+
+One row per port group of those switches: traffic type, active and standby uplinks, teaming policy.
+
+### sddcmHost
+
+17 columns: `Host` · `Domain` · `Cluster` · `Status` · `ESX version` · `Management IP` · `vMotion IP` · `vSAN IP` · `Network pool` · `Vendor` · `Model` · `CPU cores` · `Memory (MB)` · `Storage (MB)` · `Physical NICs` · `Storage type` · `SDDC Manager`
+
+One row per host: domain, cluster, status, ESX version, management, vMotion and vSAN addresses, network pool, hardware. Host names and addresses are anonymized with `--anonymize`.
+
+### sddcmNetworkPool
+
+9 columns: `Network pool` · `Network type` · `VLAN` · `MTU` · `Subnet` · `Mask` · `Gateway` · `IP ranges` · `SDDC Manager`
+
+One row per network of each network pool: type, VLAN, MTU, subnet, gateway, ranges.
+
+### sddcmVcenter
+
+6 columns: `vCenter` · `IP address` · `Version` · `Domain` · `ID` · `SDDC Manager`
+
+One row per vCenter: address, version, domain.
+
+### sddcmNsxCluster
+
+9 columns: `NSX Manager` · `VIP` · `Version` · `Status` · `Domains` · `Nodes` · `Node IPs` · `Shared` · `SDDC Manager`
+
+One row per NSX Manager cluster: VIP, version, status, domains, nodes.
+
+### sddcmEdgeCluster
+
+5 columns: `Edge cluster` · `NSX Manager` · `Edge nodes` · `ID` · `SDDC Manager`
+
+One row per edge cluster with its edge nodes.
+
+### sddcmAvn
+
+10 columns: `Network` · `Region type` · `Subnet` · `Mask` · `Gateway` · `MTU` · `Router` · `Domain name` · `Port group` · `SDDC Manager`
+
+One row per application virtual network.
+
+### sddcmCertificate
+
+10 columns: `Domain` · `Resource` · `Subject` · `Issuer` · `Valid from` · `Valid to` · `Days to expiry` · `Expiry state` · `Status` · `SDDC Manager`
+
+One row per resource certificate of each domain with validity and state.
+
+### sddcmCa
+
+6 columns: `Type` · `Server` · `Template` · `Common name` · `Account` · `SDDC Manager`
+
+One row per certificate authority configuration (never its secret).
+
+### sddcmRelease
+
+7 columns: `Product` · `Version` · `Release date` · `Minimum compatible VCF` · `Applicable` · `Bill of materials` · `SDDC Manager`
+
+One row per release with its bill of materials.
+
+### sddcmImage
+
+6 columns: `Image` · `ESX version` · `Vendor add-on` · `Components` · `ID` · `SDDC Manager`
+
+One row per cluster image (vLCM personality).
+
+### sddcmUser
+
+5 columns: `Name` · `Domain` · `Type` · `Role` · `SDDC Manager`
+
+One row per SDDC Manager user or group with its role.
+
+### sddcmHealth
+
+5 columns: `Name` · `Kind` · `Severity` · `Message` · `SDDC Manager`
+
+One row per finding: what it concerns, its kind, severity (Critical, Warning, Info) and the message, followed by the reads that failed.
+
+### sddcmMetaData
+
+8 columns: `SDDC Manager version` · `VEAT-Collector version` · `xlsx creation datetime` · `Time zone` · `Anonymized` · `Account` · `Certificate warning (days)` · `SDDC Manager`
+
+One row: the product version, the collector version, creation time, time zone, whether the workbook is anonymized, the account and the certificate warning window.
+
+## VCF Automation workbook (since 1.11.0)
+
+Generated from `veat-collector layout --source vcfa`. A VCF Automation collection (`--source vcfa`, VCF Automation 9.x, a provider account of the System organization) writes `VEAT-Collector_vcfa_export_<server>_YYYY-MM-DD_HH.MM.SS.xlsx` with these 19 sheets in this order (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet). Formatting is the same as the vCenter workbook. Every sheet ends with `VCF Automation`, the server as typed in the list (with `:<port>` when not 443). Rows are sorted by their first three columns unless a sheet says otherwise. Secrets (passwords, private keys, tokens, passphrases) are dropped from every answer before anything is written, and license keys are masked to their last group. VEAT imports this workbook (since VEAT 1.13.0).
+
+### vcfaSite
+
+16 columns: `VCF Automation version` · `Cells` · `Organizations` · `All Apps organizations` · `VM Apps organizations` · `Regions` · `Zones` · `Supervisors` · `Region quotas` · `Namespaces` · `Provider gateways` · `IP spaces` · `Content libraries` · `vCenters` · `NSX Managers` · `VCF Automation`
+
+One row: version and API version, and the number of cells, organizations (All Apps and VM Apps), regions, zones, Supervisors, region quotas, namespaces, provider gateways, IP spaces, content libraries, vCenters and NSX Managers.
+
+### vcfaOrg
+
+12 columns: `Organization` · `Display name` · `Type` · `Enabled` · `Provider consumption org` · `Can manage organizations` · `Managed by` · `Region quotas` · `Identity provider` · `Status` · `ID` · `VCF Automation`
+
+One row per organization: type (All Apps, VM Apps, Provider), enabled, sub-provider, region quotas, identity provider, status.
+
+### vcfaRegion
+
+12 columns: `Region` · `NSX Manager` · `Supervisors` · `Storage policies` · `CPU capacity (MHz)` · `CPU reservation capacity (MHz)` · `Memory capacity (MiB)` · `Memory reservation capacity (MiB)` · `Load balancer` · `Status` · `Description` · `VCF Automation`
+
+One row per region: NSX Manager, Supervisors, storage policies, capacity, load balancer, status.
+
+### vcfaZone
+
+7 columns: `Zone` · `Region` · `Supervisor` · `CPU capacity (MHz)` · `Memory capacity (MiB)` · `Status` · `VCF Automation`
+
+One row per zone.
+
+### vcfaSupervisor
+
+8 columns: `Supervisor` · `Region` · `vCenter` · `NSX Manager` · `Load balancer` · `Dedicated to VM Apps` · `Supervisor ID` · `VCF Automation`
+
+One row per Supervisor: region, vCenter, NSX Manager, load balancer, dedicated to VM Apps.
+
+### vcfaRegionQuota
+
+13 columns: `Organization` · `Region quota` · `Region` · `Zone` · `CPU limit (MHz)` · `CPU reservation (MHz)` · `Memory limit (MiB)` · `Memory reservation (MiB)` · `Supervisors` · `VM classes` · `Full allocation` · `Status` · `VCF Automation`
+
+One row per zone of each region quota: CPU and memory limits and reservations, Supervisors, VM classes.
+
+### vcfaNamespace
+
+8 columns: `Organization` · `Region quota` · `Namespace` · `Project` · `Zone` · `Class` · `Status` · `VCF Automation`
+
+One row per namespace of each region quota.
+
+### vcfaStoragePolicy
+
+6 columns: `Storage policy` · `Region` · `Capacity (MB)` · `Consumed (MB)` · `Status` · `VCF Automation`
+
+One row per region storage policy with capacity and use.
+
+### vcfaStorageClass
+
+7 columns: `Storage class` · `Region` · `Storage policy` · `Capacity (MiB)` · `Consumed (MiB)` · `Zones` · `VCF Automation`
+
+One row per storage class with capacity, use and zones.
+
+### vcfaVmClass
+
+8 columns: `VM class` · `Region` · `vCPUs` · `Memory (MiB)` · `CPU reservation` · `Memory reservation` · `Reserved` · `VCF Automation`
+
+One row per VM class: vCPUs, memory, reservations.
+
+### vcfaProviderGateway
+
+12 columns: `Provider gateway` · `Organization` · `Region` · `Backing type` · `Backing` · `IP spaces` · `Inbound remote networks` · `Advertise private IP blocks` · `Outbound SNAT` · `SNAT IP space` · `Status` · `VCF Automation`
+
+One row per provider gateway (centralized connection): organization, region, backing tier-0 or VRF, IP spaces, inbound remote networks, private IP block advertisement, outbound SNAT.
+
+### vcfaIpSpace
+
+15 columns: `IP space` · `Region` · `Internal scope` · `External scope` · `IP ranges` · `Reserved ranges` · `Default quota: IPs` · `Default quota: CIDRs` · `Default quota: max subnet size` · `Subnet exclusive` · `Provider visibility only` · `Imported IP block` · `Distributed VLAN connection` · `Status` · `VCF Automation`
+
+One row per IP space: internal and external scope, ranges, default quota, subnet exclusive, visibility.
+
+### vcfaEdgeCluster
+
+7 columns: `Edge cluster` · `Region` · `NSX Manager` · `Edge nodes` · `Deployment type` · `Health` · `VCF Automation`
+
+One row per edge cluster.
+
+### vcfaContentLibrary
+
+11 columns: `Content library` · `Organization` · `Type` · `Subscribed` · `Shared` · `Project scoped` · `Storage classes` · `Subscription URL` · `Created` · `Status` · `VCF Automation`
+
+One row per content library: organization, type, subscribed, shared, project scoped, storage classes.
+
+### vcfaVcenter
+
+8 columns: `vCenter` · `URL` · `Version` · `Enabled` · `Connected` · `Status` · `Mode` · `VCF Automation`
+
+One row per vCenter VCF Automation uses.
+
+### vcfaNsxManager
+
+5 columns: `NSX Manager` · `URL` · `Version` · `Status` · `VCF Automation`
+
+One row per NSX Manager.
+
+### vcfaIdentityProvider
+
+6 columns: `Organization` · `Type` · `Mode / provider` · `Endpoint` · `Enabled` · `VCF Automation`
+
+One row per organization identity provider (LDAP, OIDC).
+
+### vcfaHealth
+
+5 columns: `Name` · `Kind` · `Severity` · `Message` · `VCF Automation`
+
+One row per finding: what it concerns, its kind, severity (Critical, Warning, Info) and the message, followed by the reads that failed.
+
+### vcfaMetaData
+
+8 columns: `VCF Automation version` · `VEAT-Collector version` · `xlsx creation datetime` · `Time zone` · `Anonymized` · `Account` · `Certificate warning (days)` · `VCF Automation`
+
+One row: the product version, the collector version, creation time, time zone, whether the workbook is anonymized, the account and the certificate warning window.
+
+## Avi Load Balancer workbook (since 1.11.0)
+
+Generated from `veat-collector layout --source avi`. A Avi Load Balancer collection (`--source avi`, the Avi Controller cluster, an account with a read-only role on all tenants) writes `VEAT-Collector_avi_export_<server>_YYYY-MM-DD_HH.MM.SS.xlsx` with these 15 sheets in this order (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet). Formatting is the same as the vCenter workbook. Every sheet ends with `Avi Load Balancer`, the server as typed in the list (with `:<port>` when not 443). Rows are sorted by their first three columns unless a sheet says otherwise. Secrets (passwords, private keys, tokens, passphrases) are dropped from every answer before anything is written, and license keys are masked to their last group. VEAT imports this workbook (since VEAT 1.13.0).
+
+### aviController
+
+21 columns: `Avi version` · `Cluster` · `Cluster VIP` · `Controller nodes` · `Cluster state` · `DNS servers` · `DNS search domain` · `NTP servers` · `Default license tier` · `Backup remote` · `Backup to remote host` · `Backups kept` · `Backup schedule` · `Backup schedule enabled` · `License tier` · `Tenants` · `Clouds` · `Service Engine groups` · `Service Engines` · `Virtual services` · `Avi Load Balancer`
+
+One row: version, cluster and VIP, node count and state, DNS, NTP, backup and its schedule, license tier, and the tenant, cloud, SE group, Service Engine and virtual service counts.
+
+### aviControllerNode
+
+6 columns: `Node` · `IP address` · `Role` · `State` · `Up since` · `Avi Load Balancer`
+
+One row per controller node: IP, role, state.
+
+### aviCloud
+
+13 columns: `Cloud` · `Type` · `Endpoint` · `vCenter data center` · `Management network` · `Transport zone` · `Data tier-1s` · `DHCP` · `IPAM profile` · `DNS profile` · `License tier` · `License type` · `Avi Load Balancer`
+
+One row per cloud: type, vCenter or NSX endpoint, management network, transport zone, data tier-1s, IPAM and DNS profiles, license.
+
+### aviSeGroup
+
+18 columns: `SE group` · `Cloud` · `Tenant` · `HA mode` · `Placement` · `Active/standby` · `Min SEs` · `Max SEs` · `Buffer SEs` · `Max VS per SE` · `vCPUs per SE` · `Memory per SE (MB)` · `Disk per SE (GB)` · `SE name prefix` · `vCenter folder` · `Hosts / clusters` · `License tier` · `Avi Load Balancer`
+
+One row per Service Engine group: HA mode, placement, min/max/buffer SEs, VS per SE, SE size, name prefix, folder.
+
+### aviServiceEngine
+
+11 columns: `Service Engine` · `SE group` · `Cloud` · `Management IP` · `Data IPs` · `Host` · `Version` · `State` · `Power` · `Health` · `Avi Load Balancer`
+
+One row per Service Engine: group, cloud, management and data IPs, version, state, health.
+
+### aviVirtualService
+
+16 columns: `Virtual service` · `Tenant` · `Cloud` · `SE group` · `VIP` · `FQDN` · `Ports` · `Pool` · `Application profile` · `Certificates` · `Type` · `Enabled` · `Traffic enabled` · `State` · `Health` · `Avi Load Balancer`
+
+One row per virtual service: tenant, cloud, SE group, VIP and FQDN, ports, pool, application profile, certificates, state, health.
+
+### aviPool
+
+11 columns: `Pool` · `Tenant` · `Cloud` · `Algorithm` · `Servers` · `Server addresses` · `Default port` · `Health monitors` · `Tier-1` · `State` · `Avi Load Balancer`
+
+One row per pool: algorithm, servers (addresses anonymized with `--anonymize`), port, health monitors, tier-1, state.
+
+### aviNetwork
+
+7 columns: `Network` · `Cloud` · `Subnets` · `Static ranges` · `DHCP` · `VRF` · `Avi Load Balancer`
+
+One row per network with its subnets and static ranges.
+
+### aviIpamDns
+
+5 columns: `Profile` · `Type` · `Usable networks` · `DNS domains` · `Avi Load Balancer`
+
+One row per IPAM/DNS profile.
+
+### aviVrf
+
+6 columns: `VRF context` · `Cloud` · `Static routes` · `BGP local AS` · `BGP peers` · `Avi Load Balancer`
+
+One row per VRF context with static routes and BGP peers.
+
+### aviCertificate
+
+11 columns: `Certificate` · `Type` · `Subject` · `Issuer` · `Valid from` · `Valid to` · `Days to expiry` · `Expiry state` · `Self signed` · `Status` · `Avi Load Balancer`
+
+One row per certificate (never the key) with validity and state.
+
+### aviAuthProfile
+
+5 columns: `Profile` · `Type` · `Servers` · `Base DN` · `Avi Load Balancer`
+
+One row per authentication profile.
+
+### aviLicense
+
+6 columns: `License` · `Tier` · `Cores` · `Expiry` · `Type` · `Avi Load Balancer`
+
+One row per license (never its key).
+
+### aviHealth
+
+5 columns: `Name` · `Kind` · `Severity` · `Message` · `Avi Load Balancer`
+
+One row per finding: what it concerns, its kind, severity (Critical, Warning, Info) and the message, followed by the reads that failed.
+
+### aviMetaData
+
+8 columns: `Avi Load Balancer version` · `VEAT-Collector version` · `xlsx creation datetime` · `Time zone` · `Anonymized` · `Account` · `Certificate warning (days)` · `Avi Load Balancer`
+
+One row: the product version, the collector version, creation time, time zone, whether the workbook is anonymized, the account and the certificate warning window.
+
+## VCF Protection and Recovery workbook (since 1.11.0)
+
+Generated from `veat-collector layout --source recovery`. A VCF Protection and Recovery collection (`--source recovery`, the Site Recovery Manager / vSphere Replication appliance of a site, an SSO account of its vCenter) writes `VEAT-Collector_recovery_export_<server>_YYYY-MM-DD_HH.MM.SS.xlsx` with these 10 sheets in this order (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet). Formatting is the same as the vCenter workbook. Every sheet ends with `VCF Protection and Recovery`, the server as typed in the list (with `:<port>` when not 443). Rows are sorted by their first three columns unless a sheet says otherwise. Secrets (passwords, private keys, tokens, passphrases) are dropped from every answer before anything is written, and license keys are masked to their last group. VEAT imports this workbook (since VEAT 1.13.0).
+
+### drSite
+
+13 columns: `Site Recovery server` · `Site Recovery version` · `Build` · `Server status` · `vCenter` · `vSphere Replication version` · `Site Recovery pairings` · `Replication pairings` · `Protection groups` · `Recovery plans` · `Protected VMs` · `Replications` · `VCF Protection and Recovery`
+
+One row: the Site Recovery server, version, build, status, vCenter, the vSphere Replication version and the pairing, protection group, plan, protected VM and replication counts.
+
+### drPairing
+
+10 columns: `Kind` · `Local server` · `Local vCenter` · `Remote server` · `Remote vCenter` · `Remote version` · `Remote status` · `Remote session` · `Pairing ID` · `VCF Protection and Recovery`
+
+One row per Site Recovery or vSphere Replication pairing: local and remote server and vCenter, remote version and status, whether the remote-site sign-in worked.
+
+### drProtectionGroup
+
+11 columns: `Protection group` · `Protected site` · `Recovery site` · `Replication type` · `VMs` · `Status` · `Recovery status` · `Folder` · `Array pair` · `Description` · `VCF Protection and Recovery`
+
+One row per protection group: sites, replication type, VMs, status, recovery status, folder.
+
+### drProtectedVm
+
+6 columns: `Protection group` · `VM` · `Protection status` · `Recovery priority` · `Remote site` · `VCF Protection and Recovery`
+
+One row per protected VM (anonymized with `--anonymize`).
+
+### drRecoveryPlan
+
+10 columns: `Recovery plan` · `Protected site` · `Recovery site` · `Status` · `Protection groups` · `Running` · `Reprotect without recovery` · `Folder` · `Description` · `VCF Protection and Recovery`
+
+One row per recovery plan with its protection groups.
+
+### drMapping
+
+5 columns: `Site` · `Kind` · `Protected site object` · `Recovery site object` · `VCF Protection and Recovery`
+
+One row per inventory mapping (folder, network, resource, storage policy, test network) and placeholder datastore of each Site Recovery server.
+
+### drArrayManager
+
+5 columns: `Site` · `Array manager` · `Storage adapter` · `Status` · `VCF Protection and Recovery`
+
+One row per array manager (array-based replication).
+
+### drReplication
+
+20 columns: `VM` · `Source site` · `Target site` · `RPO (min)` · `Status` · `RPO violation` · `Type` · `Enhanced replication` · `Point-in-time instances` · `Instances kept` · `Days kept` · `Quiescing` · `Network compression` · `Encryption` · `Last sync` · `Last sync duration (s)` · `Last sync size (bytes)` · `Replication server` · `Recovery solution` · `VCF Protection and Recovery`
+
+One row per vSphere Replication replication: source and target, RPO and violations, point-in-time instances, quiescing, compression, encryption, last sync.
+
+### drHealth
+
+5 columns: `Name` · `Kind` · `Severity` · `Message` · `VCF Protection and Recovery`
+
+One row per finding: what it concerns, its kind, severity (Critical, Warning, Info) and the message, followed by the reads that failed.
+
+### drMetaData
+
+8 columns: `VCF Protection and Recovery version` · `VEAT-Collector version` · `xlsx creation datetime` · `Time zone` · `Anonymized` · `Account` · `Certificate warning (days)` · `VCF Protection and Recovery`
+
+One row: the product version, the collector version, creation time, time zone, whether the workbook is anonymized, the account and the certificate warning window.
+
+## VCF Operations for logs workbook (since 1.11.0)
+
+Generated from `veat-collector layout --source logs`. A VCF Operations for logs collection (`--source logs`, VCF Operations for logs (API v2), port 443 or 9543) writes `VEAT-Collector_logs_export_<server>_YYYY-MM-DD_HH.MM.SS.xlsx` with these 11 sheets in this order (with `--csv`, one `VEAT-Collector_tab<sheet>.csv` per sheet). Formatting is the same as the vCenter workbook. Every sheet ends with `VCF Operations for logs`, the server as typed in the list (with `:<port>` when not 443). Rows are sorted by their first three columns unless a sheet says otherwise. Secrets (passwords, private keys, tokens, passphrases) are dropped from every answer before anything is written, and license keys are masked to their last group. VEAT imports this workbook (since VEAT 1.13.0).
+
+### logsSite
+
+17 columns: `VCF Operations for logs version` · `Release` · `Cluster VIPs` · `Nodes` · `Time reference` · `NTP servers` · `Authentication providers` · `Active Directory` · `Active Directory domain` · `vCenter integrations` · `VCF Operations integration` · `Log forwarders` · `License entitlement` · `Evaluation period` · `CEIP` · `Content packs` · `VCF Operations for logs`
+
+One row: version, cluster VIPs, nodes, NTP, authentication providers, Active Directory, vCenter integrations, VCF Operations integration, log forwarders, license entitlement, CEIP, content packs.
+
+### logsVip
+
+4 columns: `VIP` · `FQDN` · `Tags` · `VCF Operations for logs`
+
+One row per cluster virtual IP.
+
+### logsNode
+
+6 columns: `Node` · `IP address` · `Role` · `Status` · `Version` · `VCF Operations for logs`
+
+One row per cluster node when the release lists them.
+
+### logsVsphere
+
+11 columns: `vCenter` · `Account` · `Syslog protocol` · `ESX hosts configured` · `Configure new ESX hosts` · `vSphere events` · `Target` · `Collection status` · `Status details` · `Tags` · `VCF Operations for logs`
+
+One row per vCenter integration with its collection status.
+
+### logsForwarder
+
+12 columns: `Forwarder` · `Host` · `Port` · `Protocol` · `SSL` · `Workers` · `Filter` · `Tags` · `State` · `Logs forwarded` · `Logs dropped` · `VCF Operations for logs`
+
+One row per log forwarder with its state and counters.
+
+### logsLicense
+
+9 columns: `License key` · `Status` · `Configuration` · `Type` · `Count` · `Perpetual` · `Expiry` · `Error` · `VCF Operations for logs`
+
+One row per license, the key masked to its last group.
+
+### logsContentPack
+
+5 columns: `Content pack` · `Namespace` · `Version` · `Author` · `VCF Operations for logs`
+
+One row per content pack.
+
+### logsAgentGroup
+
+4 columns: `Agent group` · `Criteria` · `Agents` · `VCF Operations for logs`
+
+One row per agent group.
+
+### logsUserGroup
+
+5 columns: `Group` · `Provider` · `Domain` · `Roles` · `VCF Operations for logs`
+
+One row per user group with its roles.
+
+### logsHealth
+
+5 columns: `Name` · `Kind` · `Severity` · `Message` · `VCF Operations for logs`
+
+One row per finding: what it concerns, its kind, severity (Critical, Warning, Info) and the message, followed by the reads that failed.
+
+### logsMetaData
+
+8 columns: `VCF Operations for logs version` · `VEAT-Collector version` · `xlsx creation datetime` · `Time zone` · `Anonymized` · `Account` · `Certificate warning (days)` · `VCF Operations for logs`
+
+One row: the product version, the collector version, creation time, time zone, whether the workbook is anonymized, the account and the certificate warning window.
+

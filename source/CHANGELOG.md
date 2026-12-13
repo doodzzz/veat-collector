@@ -1,5 +1,52 @@
 # Changelog
 
+## 1.11.0 (2026-12-14)
+
+As-built data for low-level design reports (VEAT 1.13.0 *As-built*).
+
+- **Six new sources**, each with its own list, read-only account and workbook
+  (`VEAT-Collector_<source>_export_<server>_<date>.xlsx`), on the command line (`--source`) and
+  the web page (*Data Sources*, *New collection*, *Schedules*, *Test connections*):
+  - `nsx` – NSX Manager: manager cluster and settings, compute managers, transport zones,
+    uplink and transport node profiles, IP pools, host and edge transport nodes, edge clusters,
+    tier-0/VRF and tier-1 gateways with interfaces, BGP neighbours and static routes, segments,
+    projects, VPCs, subnets, transit gateways, external connections, IP blocks, connectivity
+    profiles, distributed and gateway firewall, groups, NAT, certificates, licenses, role
+    bindings, identity sources, open alarms (36 sheets).
+  - `sddcm` – SDDC Manager: domains, clusters, cluster switches and port groups, hosts, network
+    pools, vCenters, NSX clusters, edge clusters, AVNs, DNS/NTP/proxy/depot/backup, certificate
+    authorities, certificates, releases, cluster images, users (19 sheets).
+  - `vcfa` – VCF Automation 9 provider: organizations, regions, zones, Supervisors, region
+    quotas and namespaces, storage policies and classes, VM classes, provider gateways, IP
+    spaces, edge clusters, content libraries, vCenters, NSX Managers, identity providers (19).
+  - `avi` – Avi Load Balancer: controller cluster, clouds, SE groups, Service Engines, virtual
+    services and VIPs, pools, networks, IPAM/DNS, VRFs, certificates, auth profiles, licenses (15).
+  - `recovery` – VCF Protection and Recovery (Site Recovery Manager and vSphere Replication REST
+    gateways): pairings, protection groups and VMs, recovery plans, mappings, array managers,
+    replications (10).
+  - `logs` – VCF Operations for logs: VIPs, NTP, auth providers, vCenter integrations, VCF
+    Operations integration, forwarders, licenses, content packs, agent and user groups (11).
+  Each workbook ends with a Health sheet (findings with a severity) and MetaData. Every answer
+  is filtered before use: passwords, private keys, tokens and passphrases are dropped, license
+  keys masked to their last group. `--anonymize` covers host names and addresses, protected and
+  replicated VMs and Avi pool members.
+- **vCenter: 16 configuration sheets** before vHealth: `vClusterConfig`, `vClusterRule`,
+  `vClusterGroup`, `vClusterImage` (vLCM), `vDSConfig`, `vDSTraffic`, `vHostConfig`,
+  `vVmkService`, `vNicNeighbor` (LLDP/CDP), `vSanCluster` (vSAN management API), `vStoragePolicy`
+  (storage policy API), `vCenterConfig`, `vCenterNode`, `vRole`, `vPermission`, `vDNS`.
+  `--exclude-configuration` (web: *Configuration sheets*) leaves them out. vHealth adds vSAN
+  health, vLCM compliance and DNS mismatches.
+- **VCF Operations: six sheets more** – `vcfopsCollector`, `vcfopsSolution`, `vcfopsLicense`
+  (keys masked), `vcfopsAuthSource`, `vcfopsOutbound` (secret settings dropped), `vcfopsPolicy`.
+- `layout --json` and `layout --all` print the workbook layouts as JSON with column types (what
+  VEAT generates its schema from); `layout --source <any source>` lists any workbook.
+- `--cert-warn-days` now also sets the window for vCenter host and appliance certificates and
+  the NSX, SDDC Manager and Avi certificates (it was VCF Operations only).
+- Fix: a server closing a connection during a request could end a collection silently (the
+  process exited on SIGPIPE). The default SIGPIPE action is now kept only for the commands that
+  just print (`template`, `layout`, `keygen`, `compare`).
+- `source/tests/mock/mockapi.py`: synthetic REST mocks of the six new products (development).
+
 ## 1.10.2 (2026-12-13)
 
 VCF Operations source: component nodes without Fleet Lifecycle.

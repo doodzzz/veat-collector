@@ -1,11 +1,14 @@
 //! VEAT-Collector — collects vCenter inventory into export workbooks for VEAT.
+#![recursion_limit = "256"]
 
 mod anon;
+mod api;
 mod cloud;
 mod cell;
 mod disks;
 mod collect;
 mod compare;
+mod deep;
 mod defaults;
 mod events;
 mod fileinfo;
@@ -66,10 +69,15 @@ enum Cmd {
     Template,
     /// Print the workbook layout (sheets and columns) the collector writes
     Layout {
-        /// vcenter (the vCenter workbook), vcd (the Cloud Director workbook) or vcfops (the VCF
-        /// Operations workbook)
+        /// The workbook of this source: vcenter, vcd, vcfops, nsx, sddcm, vcfa, avi, recovery or logs
         #[arg(long, value_enum, default_value_t = collect::Source::Vcenter)]
         source: collect::Source,
+        /// Print the layout as JSON (sheets, columns and column types)
+        #[arg(long)]
+        json: bool,
+        /// Print the layout of every source as JSON
+        #[arg(long)]
+        all: bool,
     },
     /// Print a new random anonymization key (keep it private)
     Keygen,
@@ -183,6 +191,10 @@ struct CollectArgs {
     /// Do not export custom attributes
     #[arg(long)]
     exclude_custom_annotations: bool,
+    /// Do not collect the deeper configuration sheets (cluster, switch and host settings,
+    /// vLCM image, vSAN, storage policies, roles and permissions, DNS lookups)
+    #[arg(long)]
+    exclude_configuration: bool,
     /// Populate vFileInfo by browsing every datastore (needs Datastore.Browse; slow)
     #[arg(long)]
     get_file_info: bool,
@@ -214,7 +226,8 @@ struct CollectArgs {
     /// Health threshold: VMs per datastore
     #[arg(long, default_value_t = defaults::HEALTH_VMS_PER_DATASTORE)]
     health_vms_per_datastore: i64,
-    /// VCF Operations: report certificates expiring within this many days
+    /// Report certificates expiring within this many days (vCenter, VCF Operations, NSX, SDDC
+    /// Manager, Avi Load Balancer)
     #[arg(long, default_value_t = defaults::CERT_WARN_DAYS, value_parser = clap::value_parser!(u32).range(1..=3650))]
     cert_warn_days: u32,
     /// VCF Operations: report passwords expiring within this many days
@@ -266,12 +279,16 @@ fn tls_opts(a: &TlsArgs) -> vim::TlsOptions {
 static NOFILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(65_536);
 
 fn main() {
-    // Behave like a normal CLI when piped into `head` and friends.
-    #[cfg(unix)]
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
     let cli = Cli::parse();
+    // Behave like a normal CLI when piped into `head` and friends, but only for the commands
+    // that just print: with the default action, a server closing a connection during a
+    // vectored write would end a collection silently (SIGPIPE).
+    #[cfg(unix)]
+    if matches!(cli.cmd, Cmd::Template | Cmd::Layout { .. } | Cmd::Keygen | Cmd::Compare { .. }) {
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        }
+    }
     let nofile = raise_nofile();
     NOFILE.store(nofile, std::sync::atomic::Ordering::Relaxed);
     let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(4, 32);
@@ -292,18 +309,19 @@ async fn real_main(cli: Cli) -> Result<i32> {
             print!("{}", input::TEMPLATE);
             Ok(0)
         }
-        Cmd::Layout { source: collect::Source::Vcfops } => {
-            let sheets = vcfops::sheets::layout();
-            println!("{} VCF Operations workbook layout ({} sheets)\n", schema::PRODUCT, sheets.len());
-            for (name, h) in sheets {
-                println!("{name} ({} columns): {}\n", h.len(), h.join(" | "));
-            }
+        Cmd::Layout { all: true, .. } => {
+            let sources: serde_json::Map<String, serde_json::Value> = collect::Source::ALL.iter().map(|s| (s.key().to_string(), layout_json(*s))).collect();
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({"product": schema::PRODUCT, "version": env!("CARGO_PKG_VERSION"), "sources": sources}))?);
             Ok(0)
         }
-        Cmd::Layout { source: collect::Source::Vcd } => {
-            let sheets = vcd::sheets::layout();
-            println!("{} Cloud Director workbook layout ({} sheets)\n", schema::PRODUCT, sheets.len());
-            for (name, h) in sheets {
+        Cmd::Layout { source, json: true, .. } => {
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({"product": schema::PRODUCT, "version": env!("CARGO_PKG_VERSION"), "source": source.key(), "sheets": layout_json(source)}))?);
+            Ok(0)
+        }
+        Cmd::Layout { source, .. } if source != collect::Source::Vcenter => {
+            let sheets = layout_typed(source);
+            println!("{} {} workbook layout ({} sheets)\n", schema::PRODUCT, source.label(), sheets.len());
+            for (name, h, _) in sheets {
                 println!("{name} ({} columns): {}\n", h.len(), h.join(" | "));
             }
             Ok(0)
@@ -345,12 +363,58 @@ async fn real_main(cli: Cli) -> Result<i32> {
     }
 }
 
-fn print_summary(rows: &[collect::Outcome], heading: &str) {
+/// Sheets, headers and column kinds of a source's workbook. The vCenter workbook's fixed sheets
+/// have no kinds (dates aside); its sheets built from JSON do.
+fn layout_typed(source: collect::Source) -> Vec<(String, Vec<String>, Vec<char>)> {
+    match source {
+        collect::Source::Vcenter => {
+            let d = schema::Dynamic::default();
+            let mut out: Vec<(String, Vec<String>, Vec<char>)> = schema::ALL
+                .iter()
+                .map(|s| {
+                    let h = schema::headers(*s, &d);
+                    let k = h.iter().map(|x| if schema::is_date_column(*s, x) { 'd' } else { '?' }).collect();
+                    (s.name().to_string(), h, k)
+                })
+                .collect();
+            let at = out.iter().position(|(n, _, _)| n == "vHealth").unwrap_or(out.len());
+            let deep: Vec<_> = deep::layout().into_iter().map(|b| (b.name.to_string(), b.headers, b.kinds)).collect();
+            out.splice(at..at, deep);
+            out
+        }
+        collect::Source::Vcd => vcd::sheets::layout_built().into_iter().map(|b| (b.name.to_string(), b.headers, b.kinds)).collect(),
+        collect::Source::Vcfops => vcfops::sheets::layout_built().into_iter().map(|b| (b.name.to_string(), b.headers, b.kinds)).collect(),
+        s => api::layout_built(s).into_iter().map(|b| (b.name.to_string(), b.headers, b.kinds)).collect(),
+    }
+}
+
+fn layout_json(source: collect::Source) -> serde_json::Value {
+    let kind = |k: char| match k {
+        's' => "str",
+        'i' => "int",
+        'f' => "float",
+        'b' => "bool",
+        'd' => "date",
+        _ => "any",
+    };
+    serde_json::Value::Array(
+        layout_typed(source)
+            .into_iter()
+            .map(|(n, h, k)| serde_json::json!({"sheet": n, "columns": h.iter().zip(k.iter()).map(|(h, k)| serde_json::json!({"name": h, "type": kind(*k)})).collect::<Vec<_>>()}))
+            .collect(),
+    )
+}
+
+fn print_summary(rows: &[collect::Outcome], source: collect::Source) {
+    let heading = source.label().to_uppercase();
+    let heading = heading.as_str();
     let w = rows.iter().map(|r| r.vcenter.len()).max().unwrap_or(7).max(heading.len());
     println!();
-    // VCF Operations has no VMs to count: its columns are instances and certificates
-    let ops = heading == "VCF OPERATIONS";
-    let (c1, c2) = if ops { ("INSTANCES", "CERTS") } else { ("VMS", "HOSTS") };
+    // VCF Operations has no VMs to count: its columns are instances and certificates; the JSON
+    // API sources show their findings and API calls
+    let ops = source == collect::Source::Vcfops;
+    let api = source.is_api();
+    let (c1, c2) = if ops { ("INSTANCES", "CERTS") } else if api { ("FINDINGS", "CALLS") } else { ("VMS", "HOSTS") };
     let (w1, w2) = (c1.len().max(6), c2.len().max(5));
     println!("{:<w$}  {:<16}  {:>w1$}  {:>w2$}  {:>7}  MESSAGE", heading, "STATUS", c1, c2, "SECONDS");
     for r in rows {
@@ -361,7 +425,7 @@ fn print_summary(rows: &[collect::Outcome], heading: &str) {
         } else {
             r.export.clone().or(r.csv_dir.clone()).unwrap_or_default()
         };
-        let (v1, v2) = if ops { (r.instances, r.certificates) } else { (r.vms, r.hosts) };
+        let (v1, v2) = if ops { (r.instances, r.certificates) } else if api { (r.findings, r.soap_calls as usize) } else { (r.vms, r.hosts) };
         println!("{:<w$}  {:<16}  {:>w1$}  {:>w2$}  {:>7.1}  {}", r.vcenter, r.status, v1, v2, r.seconds, msg);
     }
 }
@@ -383,6 +447,7 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         collect::Source::Vcenter => "stopping: finishing open requests and logging out of every vCenter (send the signal again to exit at once)",
         collect::Source::Vcd => "stopping: finishing open requests and logging out of every Cloud Director (send the signal again to exit at once)",
         collect::Source::Vcfops => "stopping: finishing open requests and logging out of every VCF Operations (send the signal again to exit at once)",
+        _ => "stopping: finishing open requests and signing out (send the signal again to exit at once)",
     });
     if a.parallel == 0 || a.parallel > 50 {
         bail!("--parallel must be between 1 and 50");
@@ -455,6 +520,7 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         vm_parallel: a.vm_parallel.clamp(1, 16),
         cert_warn_days: a.cert_warn_days,
         password_warn_days: a.password_warn_days,
+        deep: !a.exclude_configuration,
         quiet: a.quiet || a.events,
     });
     let started = Instant::now();
@@ -467,11 +533,7 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         "anonymized": anon.is_some(),
         "timezone": util::zone_label(),
     }));
-    let kind = match a.source {
-        collect::Source::Vcd => "Cloud Director site(s)",
-        collect::Source::Vcfops => "VCF Operations",
-        collect::Source::Vcenter => "vCenter(s)",
-    };
+    let kind = a.source.plural();
     say!(
         "VEAT Collector {}: {} {kind}, up to {} at a time -> {}{}",
         env!("CARGO_PKG_VERSION"),
@@ -597,11 +659,7 @@ async fn collect_all(a: CollectArgs) -> Result<i32> {
         "retention_failed": retention_failed,
     }));
     if !events::on() {
-        print_summary(&results, match a.source {
-            collect::Source::Vcd => "CLOUD DIRECTOR",
-            collect::Source::Vcfops => "VCF OPERATIONS",
-            collect::Source::Vcenter => "VCENTER",
-        });
+        print_summary(&results, a.source);
         println!(
             "\n{} of {} {kind} collected in {:.1}s{}; summary: {}",
             ok,
@@ -644,6 +702,9 @@ async fn check(a: CheckArgs) -> Result<i32> {
                 let http = vim::build_http(&host, t.port, t.ip, &tls, timeout)?;
                 if source == collect::Source::Vcfops {
                     return vcfops::check(&t, &http, log.clone()).await;
+                }
+                if source.is_api() {
+                    return api::check(source, &t, &http, log.clone()).await;
                 }
                 if source == collect::Source::Vcd {
                     return vcd::check(&t, &http, log.clone()).await;

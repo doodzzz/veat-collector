@@ -1,10 +1,28 @@
-# VEAT Collector 1.10.2
+# VEAT Collector 1.11.0
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
 one, an **inventory workbook in the layout VEAT imports**
 (`VEAT-Collector_export_all_<vCenter>_<date>.xlsx`). Written in Rust; one self-contained binary for
 Photon OS (no Python, no OpenSSL, no Windows). Since 1.8.0 it also collects **VMware
-Cloud Director**, and since 1.10.0 **VCF Operations**.
+Cloud Director**, since 1.10.0 **VCF Operations**, and since 1.11.0 **NSX Manager, SDDC
+Manager, VCF Automation, Avi Load Balancer, VCF Protection and Recovery and VCF Operations for
+logs**.
+
+Since 1.11.0: **as-built data** for low-level design reports (VEAT 1.13.0's *As-built* page).
+Six more sources, each with its own list and read-only account (`--source nsx`, `sddcm`,
+`vcfa`, `avi`, `recovery`, `logs`, or *Source* on the web page), each written to its own
+workbook (`VEAT-Collector_<source>_export_<server>_<date>.xlsx`): the NSX fabric, routing,
+segments, VPC model and security; SDDC Manager's domains, clusters, switches, hosts and network
+pools; VCF Automation's organizations, regions, quotas and networking; the Avi controller,
+clouds, Service Engines and virtual services; Site Recovery protection groups, plans, mappings
+and vSphere Replication; VCF Operations for logs integrations and forwarders. The vCenter
+workbook gains 16 **configuration sheets** (cluster HA/DRS/EVC and rules, vLCM images,
+distributed switch NIOC and LACP, host NTP/DNS/syslog/SSH/lockdown/TPM/certificate settings,
+VMkernel services, LLDP/CDP neighbours, vSAN, storage policies, vCenter appliance settings and
+topology, roles and permissions, DNS lookups; `--exclude-configuration` leaves them out), and the
+VCF Operations workbook six (collectors, solutions, licenses, authentication sources, outbound
+plugins, policies). Secrets are dropped from every answer, license keys masked. See *As-built
+sources* and *vCenter configuration sheets* below.
 
 Since 1.10.0: **VCF Operations** (9.1 or later) as a third source (`--source vcfops`, or
 *Source* on the web page). With one VCF Operations account the collector reads the fleet
@@ -101,7 +119,7 @@ exports/
 | `bin/veat-collector` | Prebuilt x86_64 binary. Needs only glibc ≥ 2.17 (Photon OS 3, 4 and 5 all qualify); TLS is built in (rustls), so no OpenSSL. |
 | `install.sh`, `uninstall.sh` | Installer for Photon OS (works offline; nothing is downloaded). Sets up the web service. |
 | `packaging/` | systemd unit and configuration template of the web service. |
-| `examples/vcenters.csv`, `examples/vcd.csv`, `examples/vcfops.csv` | CSV templates (vCenter Servers; VMware Cloud Director sites; VCF Operations). |
+| `examples/*.csv` | CSV templates: `vcenters.csv`, `vcd.csv`, `vcfops.csv`, `nsx.csv`, `sddcm.csv`, `vcfa.csv`, `avi.csv`, `recovery.csv`, `logs.csv` (each says which account its source needs). |
 | `docs/WORKBOOK-LAYOUT.md` | Every sheet and column written, and how faithful each area is. |
 | `source/` | Full source with **every Rust dependency vendored** (`source/vendor`, Linux x86_64 only, without the crates' own test suites), so the binary can be rebuilt with no internet access. |
 | `scripts/build-from-source.sh` | Rebuilds `bin/veat-collector` from `source/` (offline). |
@@ -688,6 +706,95 @@ every column; `docs/WORKBOOK-LAYOUT.md` describes them.
   uploads, retention and deleting work as for a vCenter.
 * VEAT does not import the VCF Operations workbook yet.
 
+## As-built sources (NSX, SDDC Manager, VCF Automation, Avi, Protection and Recovery, logs)
+
+Since 1.11.0 six more products can be collected, each from its own list (same CSV format,
+`fqdn, ip, username, password [, port]`) with a read-only account, each into its own workbook.
+Pick the source with `--source` (or *Source* on the web page; upload the list under *Data
+Sources* as the matching kind):
+
+| `--source` | Product | Account | Workbook |
+|---|---|---|---|
+| `nsx` | NSX Manager (NSX 4.x, VCF 9 NSX); the cluster VIP or one manager | Auditor role (local, LDAP or VMware Identity Manager) | `VEAT-Collector_nsx_export_…` (36 sheets) |
+| `sddcm` | SDDC Manager (VCF 5.x, 9.x) | an SSO account with the VIEWER role | `VEAT-Collector_sddcm_export_…` (19 sheets) |
+| `vcfa` | VCF Automation 9.x (provider) | a provider account of the System organization (`name@System`) | `VEAT-Collector_vcfa_export_…` (19 sheets) |
+| `avi` | Avi Load Balancer controller cluster | a read-only role on all tenants | `VEAT-Collector_avi_export_…` (15 sheets) |
+| `recovery` | VCF Protection and Recovery: the Site Recovery Manager / vSphere Replication appliance of a site | an SSO account of the site's vCenter (the same account opens the remote site) | `VEAT-Collector_recovery_export_…` (10 sheets) |
+| `logs` | VCF Operations for logs (API v2, port 443 or 9543) | a local account, or `PROVIDER\user` (ActiveDirectory, vIDM) | `VEAT-Collector_logs_export_…` (11 sheets) |
+
+```bash
+veat-collector check   --source nsx -i /etc/veat-collector/nsx.csv --ca-bundle corp-ca.pem
+veat-collector collect --source nsx -i /etc/veat-collector/nsx.csv -o /var/lib/veat-collector/exports --ca-bundle corp-ca.pem
+veat-collector template                    # the vCenter template; the others are in examples/ and on the web page
+veat-collector layout --source sddcm       # sheets and columns of a workbook
+veat-collector layout --all                # every workbook as JSON (sheets, columns, column types)
+```
+
+What each workbook holds (see `docs/WORKBOOK-LAYOUT.md` for every column):
+
+* **NSX Manager** – the manager cluster (nodes, VIP, NTP, DNS, syslog, backup and the last
+  backup), compute managers, transport zones, uplink and transport node profiles (and the
+  clusters they are applied to), IP pools, host transport nodes (TEP addresses, state) and edge
+  nodes (form factor, placement, uplinks), edge clusters, tier-0 gateways and VRFs (HA mode,
+  BGP, interfaces, neighbours, static routes, route redistribution), tier-1 gateways, segments,
+  the VPC model (projects, VPCs, subnets, transit gateways, external connections, IP blocks,
+  connectivity profiles), distributed and gateway firewall policies and rules, groups, NAT,
+  certificates, licenses, role bindings, identity sources and the open alarms.
+* **SDDC Manager** – workload domains, clusters and their distributed switches and port groups
+  (NIOC, NSX transport zones), hosts (domain, cluster, addresses, hardware), network pools,
+  vCenters, NSX Manager clusters, edge clusters, application virtual networks, DNS, NTP, proxy,
+  depot, backup, certificate authorities, certificates, releases with their bill of materials,
+  cluster images and users.
+* **VCF Automation** – organizations (All Apps, VM Apps), regions, zones, Supervisors, region
+  quotas per zone and their namespaces and VM classes, region storage policies, storage
+  classes, VM classes, provider gateways (backing tier-0, IP spaces, outbound SNAT), IP spaces,
+  edge clusters, content libraries, vCenters, NSX Managers and the organizations' identity
+  providers.
+* **Avi Load Balancer** – the controller cluster (nodes, VIP, DNS, NTP, backup), clouds,
+  Service Engine groups and Service Engines, virtual services with VIP and FQDN, pools, networks,
+  IPAM/DNS profiles, VRF contexts, certificates, authentication profiles and licenses, across all
+  tenants.
+* **VCF Protection and Recovery** – the Site Recovery server, its pairings, protection groups
+  and their VMs, recovery plans, inventory mappings and placeholder datastores, array managers,
+  and the vSphere Replication pairings and replications (RPO, point-in-time instances, last sync).
+* **VCF Operations for logs** – version, cluster VIPs, NTP, authentication providers, vCenter
+  integrations and their collection status, the VCF Operations integration, log forwarders,
+  licenses, content packs, agent groups and user groups.
+
+Every workbook ends with a **Health** sheet (findings with a severity: cluster or controller
+state, components down, expired or expiring certificates, backups not configured or failing,
+open NSX alarms, replication RPO violations, collection errors of integrations, reads that
+failed) and a **MetaData** sheet. Reads an account may not do are named in one warning; reads a
+release does not have are skipped (debug log). Every answer goes through the same filter
+before anything else sees it: passwords, private keys, tokens and passphrases are dropped and
+license keys are masked to their last group (`*****-*****-*****-*****-ABCDE`). With
+`--anonymize`, ESX host names and addresses (NSX host transport nodes and TEPs, SDDC Manager
+hosts), protected and replicated VM names and Avi pool member addresses are replaced with the
+same pseudonyms as in the vCenter workbook.
+
+These readers follow the products' published REST APIs; a release that answers differently
+leaves the affected columns empty rather than failing the collection.
+
+## vCenter configuration sheets
+
+Since 1.11.0 the vCenter workbook holds 16 sheets more, between `vIPBlock` and `vHealth`, for
+as-built reports: `vClusterConfig` (HA admission control and responses, APD/PDL, proactive HA,
+DRS and predictive DRS, DPM, EVC, vSAN, overrides), `vClusterRule` and `vClusterGroup`,
+`vClusterImage` (vLCM base image, add-on, components, firmware, compliance), `vDSConfig` and
+`vDSTraffic` (uplinks, LACP, discovery protocol, health check, network I/O control shares),
+`vHostConfig` (NTP, DNS, syslog, scratch, SSH and shell, timeouts, lockdown, account lockout,
+power policy, TPM, encryption, host certificate, fault domain), `vVmkService` (services per
+VMkernel adapter), `vNicNeighbor` (LLDP/CDP), `vSanCluster` (ESA/OSA, space efficiency,
+encryption, stretched cluster, health), `vStoragePolicy` (rule sets), `vCenterConfig` and
+`vCenterNode` (appliance settings, backup schedule, machine certificate, topology), `vRole`,
+`vPermission` and `vDNS` (forward and reverse lookups of vCenter and every host from the
+collector's resolver). They come from the same read-only session (plus the vSAN management and
+storage policy endpoints, which share it); what the account may not read stays empty and is
+named once in the debug log (the appliance settings and LLDP/CDP neighbours usually need more
+than the Read-only role). `--exclude-configuration` (or *Configuration sheets* off on the web
+page) leaves them empty. vHealth adds vSAN health that is not green, vLCM images that are not
+compliant and DNS lookups that do not match.
+
 ## Anonymization
 
 `--anonymize` replaces, consistently in every sheet:
@@ -765,14 +872,15 @@ crates come from `source/vendor`, so the build itself needs no internet access (
 with networking disabled and an empty cargo cache). The release binary was built with
 Rust 1.97 and zig as linker (`--glibc217`) so that it runs on glibc 2.17 and newer.
 
-## Files written per vCenter (or Cloud Director site, or VCF Operations)
+## Files written per server (vCenter, Cloud Director site, VCF Operations or any other source)
 
 | File | Content |
 | --- | --- |
-| `VEAT-Collector_export_all_<vCenter>_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (41 sheets: 27 inventory sheets, 2 GPU sheets, the host storage devices and 11 Supervisor/VPC sheets). `<vCenter>` is named like the folder: the `fqdn` (or `ip`) of the list, plus `_<port>` when not 443. Before 1.8.1 the name had no `<vCenter>`. |
+| `VEAT-Collector_export_all_<vCenter>_YYYY-MM-DD_HH.MM.SS.xlsx` | The export (57 sheets: 27 inventory sheets, 2 GPU sheets, the host storage devices, 11 Supervisor/VPC sheets and, since 1.11.0, 16 configuration sheets). `<vCenter>` is named like the folder: the `fqdn` (or `ip`) of the list, plus `_<port>` when not 443. Before 1.8.1 the name had no `<vCenter>`. |
 | `VEAT-Collector_export_all_<vCenter>_YYYY-MM-DD_HH.MM.SS_csv/VEAT-Collector_tab<sheet>.csv` | With `--csv`: one CSV per sheet (1.0.0 wrote them to `csv/`). The CSV files keep their names so that VEAT recognises each sheet. |
 | `VEAT-Collector_vcd_export_<Cloud Director>_YYYY-MM-DD_HH.MM.SS.xlsx` | A Cloud Director collection (`--source vcd`, 48 sheets; with `--csv`, `VEAT-Collector_tab<sheet>.csv` in `…_csv/`). |
-| `VEAT-Collector_vcfops_export_<VCF Operations>_YYYY-MM-DD_HH.MM.SS.xlsx` | A VCF Operations collection (`--source vcfops`, 19 sheets; with `--csv`, `VEAT-Collector_tab<sheet>.csv` in `…_csv/`). |
+| `VEAT-Collector_vcfops_export_<VCF Operations>_YYYY-MM-DD_HH.MM.SS.xlsx` | A VCF Operations collection (`--source vcfops`, 25 sheets; with `--csv`, `VEAT-Collector_tab<sheet>.csv` in `…_csv/`). |
+| `VEAT-Collector_<source>_export_<server>_YYYY-MM-DD_HH.MM.SS.xlsx` | An NSX Manager, SDDC Manager, VCF Automation, Avi, Protection and Recovery or VCF Operations for logs collection (`--source nsx|sddcm|vcfa|avi|recovery|logs`; with `--csv`, `VEAT-Collector_tab<sheet>.csv` in `…_csv/`). |
 | `veat-collector-debug.log` | Debug log (appended on every run, uploads and retention included). |
 | `collection-summary.json` | Status, counts, timings, warnings, account and whether it has the Read-only role. |
 

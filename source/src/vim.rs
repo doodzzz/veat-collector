@@ -111,6 +111,8 @@ pub struct Vim {
     pub sc: RwLock<ServiceContent>,
     pub calls: std::sync::atomic::AtomicU64,
     pub bytes: std::sync::atomic::AtomicU64,
+    /// Value of the vmware_soap_session cookie after Login.
+    pub session_cookie: RwLock<String>,
 }
 
 pub fn build_http(
@@ -238,6 +240,7 @@ impl Vim {
             sc: RwLock::new(ServiceContent::default()),
             calls: Default::default(),
             bytes: Default::default(),
+            session_cookie: RwLock::new(String::new()),
         }
     }
 
@@ -249,13 +252,21 @@ impl Vim {
 
     /// Invoke a vim25 method. `inner` is the XML inside the method element.
     pub async fn call(&self, method: &str, inner: &str) -> Result<Node> {
+        let action = self.action.read().unwrap().clone();
+        self.call_at("/sdk", "urn:vim25", &action, "", method, inner).await
+    }
+
+    /// Invoke a method on another SOAP endpoint of vCenter that shares the session (vSAN
+    /// management at /vsanHealth, storage policies at /pbm/sdk): its path, namespace,
+    /// SOAPAction and an optional SOAP header.
+    pub async fn call_at(&self, path: &str, ns: &str, action: &str, header: &str, method: &str, inner: &str) -> Result<Node> {
+        let head = if header.is_empty() { String::new() } else { format!("<soapenv:Header>{header}</soapenv:Header>") };
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><soapenv:Envelope xmlns:soapenv=\"http://schemas.xmlsoap.org/soap/envelope/\" \
-             xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><soapenv:Body>\
-             <{method} xmlns=\"urn:vim25\">{inner}</{method}></soapenv:Body></soapenv:Envelope>"
+             xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">{head}<soapenv:Body>\
+             <{method} xmlns=\"{ns}\">{inner}</{method}></soapenv:Body></soapenv:Envelope>"
         );
-        let action = self.action.read().unwrap().clone();
-        let url = format!("{}/sdk", self.base);
+        let url = format!("{}{path}", self.base);
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -264,7 +275,7 @@ impl Vim {
                 .http
                 .post(&url)
                 .header("Content-Type", "text/xml; charset=utf-8")
-                .header("SOAPAction", action.as_str())
+                .header("SOAPAction", action)
                 .body(body.clone())
                 .send()
                 .await;
@@ -292,6 +303,13 @@ impl Vim {
                 }
             };
             let status = resp.status();
+            if method == "Login" {
+                // The session cookie, for the endpoints that want it in a SOAP header (PBM).
+                if let Some(c) = resp.headers().get_all("set-cookie").iter().filter_map(|h| h.to_str().ok()).find(|c| c.starts_with("vmware_soap_session")) {
+                    let v = c.split(';').next().unwrap_or("").split_once('=').map(|x| x.1).unwrap_or("").trim_matches('"').to_string();
+                    *self.session_cookie.write().unwrap() = v;
+                }
+            }
             let bytes = resp.bytes().await?;
             self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.bytes.fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);

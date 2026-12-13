@@ -258,3 +258,6 @@ details.adv[open] > summary svg { transform: rotate(180deg); }
 .about-title { margin: 0; font-size: 20px; line-height: 28px; }
 .about-title .ver { font-size: 13px; font-weight: 400; color: var(--v-muted); margin-left: 6px; }
 .about-credit { margin: 8px 0 6px; font-size: 15px; }
+
+/* Data Sources: the templates menu opens to the left of its button */
+#tpl-dd .dropdown-menu { right: 0; left: auto; }

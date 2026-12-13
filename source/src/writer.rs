@@ -33,12 +33,23 @@ pub struct Book {
     /// CSV files are written into `<csv_dir>.partial` and renamed when complete.
     csv_dir: Option<(PathBuf, PathBuf)>,
     finished: bool,
+    /// Sheets inserted into the vCenter layout (the deeper configuration sheets before vHealth):
+    /// fixed sheets from `shift_from` on move `shift` places to the right.
+    shift_from: usize,
+    shift: usize,
 }
 
 impl Book {
     /// The vCenter workbook (`schema::ALL`).
+    #[allow(dead_code)]
     pub fn create(xlsx_path: &Path, csv_dir: Option<&Path>, tmpdir: &Path, dynamic: &Dynamic, write_xlsx: bool) -> Result<Book> {
-        let defs = ALL
+        Book::create_with(xlsx_path, csv_dir, tmpdir, dynamic, write_xlsx, Vec::new())
+    }
+
+    /// The vCenter workbook with `extra` sheets before vHealth; returns the book and the index
+    /// of the first extra sheet (for `row_at`).
+    pub fn create_with(xlsx_path: &Path, csv_dir: Option<&Path>, tmpdir: &Path, dynamic: &Dynamic, write_xlsx: bool, extra: Vec<SheetDef>) -> Result<Book> {
+        let mut defs: Vec<SheetDef> = ALL
             .iter()
             .map(|s| {
                 let headers = schema::headers(*s, dynamic);
@@ -46,7 +57,18 @@ impl Book {
                 SheetDef { name: s.name().to_string(), headers, dates }
             })
             .collect();
-        Book::create_defs(xlsx_path, csv_dir, tmpdir, defs, write_xlsx)
+        let at = Sheet::VHealth.idx();
+        let shift = extra.len();
+        defs.splice(at..at, extra);
+        let mut b = Book::create_defs(xlsx_path, csv_dir, tmpdir, defs, write_xlsx)?;
+        b.shift_from = at;
+        b.shift = shift;
+        Ok(b)
+    }
+
+    /// Index of the first sheet inserted by `create_with`.
+    pub fn extra_at(&self) -> usize {
+        self.shift_from
     }
 
     /// A workbook with the given sheets (the Cloud Director workbook).
@@ -107,11 +129,14 @@ impl Book {
             finished: false,
             xlsx_path: xlsx_path.to_path_buf(),
             tmp_path,
+            shift_from: usize::MAX,
+            shift: 0,
         })
     }
 
     pub fn row(&mut self, sheet: Sheet, cells: &[Cell]) -> Result<()> {
-        self.row_at(sheet.idx(), cells)
+        let i = sheet.idx();
+        self.row_at(if i >= self.shift_from { i + self.shift } else { i }, cells)
     }
 
     /// A row of the `si`-th sheet of the layout.

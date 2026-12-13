@@ -12,6 +12,8 @@ pub struct Built {
     pub name: &'static str,
     pub headers: Vec<String>,
     pub dates: Vec<bool>,
+    /// Column kinds for the layout: 's' text, 'i' integer, 'f' decimal, 'b' boolean, 'd' date.
+    pub kinds: Vec<char>,
     pub rows: Vec<Vec<Cell>>,
 }
 
@@ -89,15 +91,18 @@ pub fn first(v: &Value, paths: &[&str]) -> String {
 
 pub struct R<'a, C> {
     hdr: bool,
-    heads: Vec<(String, bool)>,
+    heads: Vec<(String, bool, char)>,
     cells: Vec<Cell>,
     pub ctx: &'a C,
 }
 
 impl<'a, C> R<'a, C> {
     pub fn put(&mut self, h: &str, date: bool, c: Cell) {
+        self.put_k(h, if date { 'd' } else { 's' }, c);
+    }
+    fn put_k(&mut self, h: &str, kind: char, c: Cell) {
         if self.hdr {
-            self.heads.push((h.to_string(), date));
+            self.heads.push((h.to_string(), kind == 'd', kind));
         } else {
             self.cells.push(c);
         }
@@ -112,19 +117,19 @@ impl<'a, C> R<'a, C> {
         self.put(h, false, Cell::txt(Some(t.as_ref())));
     }
     pub fn i(&mut self, h: &str, v: &Value, path: &str) {
-        self.put(h, false, Cell::int(int(at(v, path))));
+        self.put_k(h, 'i', Cell::int(int(at(v, path))));
     }
     pub fn n(&mut self, h: &str, x: Option<i64>) {
-        self.put(h, false, Cell::int(x));
+        self.put_k(h, 'i', Cell::int(x));
     }
     pub fn f(&mut self, h: &str, x: Option<f64>) {
-        self.put(h, false, x.map(|f| Cell::F((f * 10.0).round() / 10.0)).unwrap_or(Cell::E));
+        self.put_k(h, 'f', x.map(|f| Cell::F((f * 10.0).round() / 10.0)).unwrap_or(Cell::E));
     }
     pub fn b(&mut self, h: &str, v: &Value, path: &str) {
-        self.put(h, false, Cell::bool(boolean(at(v, path))));
+        self.put_k(h, 'b', Cell::bool(boolean(at(v, path))));
     }
     pub fn bv(&mut self, h: &str, x: Option<bool>) {
-        self.put(h, false, Cell::bool(x));
+        self.put_k(h, 'b', Cell::bool(x));
     }
     pub fn d(&mut self, h: &str, v: &Value, path: &str) {
         let s = text(at(v, path));
@@ -159,7 +164,7 @@ pub fn build<C, F: Fn(&mut R<C>, &Value)>(name: &'static str, items: &[Value], c
     if sorted {
         rows.sort_by_key(key);
     }
-    Built { name, headers: h.heads.iter().map(|x| x.0.clone()).collect(), dates: h.heads.iter().map(|x| x.1).collect(), rows }
+    Built { name, headers: h.heads.iter().map(|x| x.0.clone()).collect(), dates: h.heads.iter().map(|x| x.1).collect(), kinds: h.heads.iter().map(|x| x.2).collect(), rows }
 }
 
 /// Subject, issuer, not-before and not-after (epoch seconds) of the first certificate in `s`:

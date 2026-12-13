@@ -1,0 +1,3 @@
+fqdn,ip,username,password,port
+# collect with --source recovery; the Protection and Recovery (Site Recovery Manager / vSphere Replication) appliance of each site, an SSO account
+dr-site-a.example.local,10.0.0.80,svc-veat@vsphere.local,ChangeMe!

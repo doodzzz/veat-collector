@@ -25,7 +25,8 @@ fn local() -> String {
 #[serde(deny_unknown_fields)]
 pub struct CollectOptions {
     pub input: String,
-    /// "vcenter" (default), "vcd" (VMware Cloud Director) or "vcfops" (VCF Operations).
+    /// "vcenter" (default), "vcd" (VMware Cloud Director), "vcfops" (VCF Operations) or a JSON
+    /// API source: "nsx", "sddcm", "vcfa", "avi", "recovery", "logs".
     #[serde(default = "d_source")]
     pub source: String,
     #[serde(default)]
@@ -56,6 +57,9 @@ pub struct CollectOptions {
     pub exclude_custom_annotations: bool,
     #[serde(default)]
     pub get_file_info: bool,
+    /// vCenter: leave out the deeper configuration sheets.
+    #[serde(default)]
+    pub exclude_configuration: bool,
     #[serde(default)]
     pub allow_write_privileges: bool,
     #[serde(default = "local")]
@@ -155,7 +159,7 @@ fn d_source() -> String {
     "vcenter".into()
 }
 
-/// `--source vcd` / `--source vcfops`; nothing for vCenter (the default). Returns the source.
+/// `--source <source>`; nothing for vCenter (the default). Returns the source.
 fn source_args(s: &str, a: &mut Vec<String>) -> Result<&'static str> {
     let s = store::source_name(s)?;
     if s != "vcenter" {
@@ -251,6 +255,7 @@ pub fn collect_args(cfg: &WebConfig, o: &CollectOptions, run_id: &str) -> Result
         (o.exclude_tags && vc, "--exclude-tags"),
         (o.exclude_custom_annotations && vc, "--exclude-custom-annotations"),
         (o.get_file_info && vc, "--get-file-info"),
+        (o.exclude_configuration && vc, "--exclude-configuration"),
     ] {
         if on {
             a.push(flag.into());
@@ -291,9 +296,13 @@ pub fn collect_args(cfg: &WebConfig, o: &CollectOptions, run_id: &str) -> Result
             a.push(v);
         }
     }
-    // Expiry warning windows are VCF Operations options.
-    for (flag, v, def) in [("--cert-warn-days", o.cert_warn_days, defaults::CERT_WARN_DAYS), ("--password-warn-days", o.password_warn_days, defaults::PASSWORD_WARN_DAYS)] {
-        if v != def && source == "vcfops" {
+    // Certificate expiry warnings apply to every source but Cloud Director; password expiry to
+    // VCF Operations.
+    for (flag, v, def, on) in [
+        ("--cert-warn-days", o.cert_warn_days, defaults::CERT_WARN_DAYS, source != "vcd"),
+        ("--password-warn-days", o.password_warn_days, defaults::PASSWORD_WARN_DAYS, source == "vcfops"),
+    ] {
+        if v != def && on {
             a.push(flag.into());
             a.push(v.to_string());
         }
@@ -389,6 +398,11 @@ pub struct VcRow {
     pub instances: u64,
     #[serde(default)]
     pub certificates: u64,
+    /// JSON API sources: what was read ("12 segments", ...) and the Health sheet findings.
+    #[serde(default)]
+    pub items: Vec<String>,
+    #[serde(default)]
+    pub findings: u64,
     #[serde(default)]
     pub uploads: Vec<crate::upload::UploadResult>,
     #[serde(default)]
@@ -767,6 +781,8 @@ impl Runs {
                     row.hosts = o["hosts"].as_u64().unwrap_or(0);
                     row.instances = o["instances"].as_u64().unwrap_or(0);
                     row.certificates = o["certificates"].as_u64().unwrap_or(0);
+                    row.items = o["items"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                    row.findings = o["findings"].as_u64().unwrap_or(0);
                     row.seconds = o["seconds"].as_f64().unwrap_or(0.0);
                     row.message = o["message"].as_str().unwrap_or("").into();
                     row.warnings = o["warnings"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();

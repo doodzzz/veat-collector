@@ -169,8 +169,13 @@ fn ts_cell(ts: i64) -> Cell {
 
 /// Sheet names and headers of the Cloud Director workbook (`layout --source vcd`).
 pub fn layout() -> Vec<(&'static str, Vec<String>)> {
+    layout_built().into_iter().map(|b| (b.name, b.headers)).collect()
+}
+
+/// Every sheet with no rows (headers and column kinds).
+pub fn layout_built() -> Vec<Built> {
     let ctx = Ctx { anon: None, server: String::new(), version: String::new() };
-    build(&Data::default(), &ctx).into_iter().map(|b| (b.name, b.headers)).collect()
+    build(&Data::default(), &ctx)
 }
 
 pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {

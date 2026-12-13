@@ -33,6 +33,35 @@ pub struct HostOut {
     pub gpus: Vec<gpu::HostGpu>,
     /// Host GPUs for the VM pass (vVMGPU).
     pub gpu_index: gpu::GpuIndex,
+    /// The host properties the deeper configuration sheets read (`deep`), trimmed.
+    pub raw: Vec<ObjectContent>,
+}
+
+/// Properties kept for `deep` (config.network trimmed to DNS and VMkernel adapters).
+const DEEP_PROPS: &[&str] = &[
+    "name",
+    "config.dateTimeInfo",
+    "config.service",
+    "config.powerSystemInfo",
+    "config.lockdownMode",
+    "config.virtualNicManagerInfo",
+    "config.vsanHostConfig",
+    "capability",
+    "runtime",
+    "summary.config.product",
+    "configManager.advancedOption",
+    "configManager.certificateManager",
+    "configManager.networkSystem",
+];
+
+fn trimmed(h: &ObjectContent) -> ObjectContent {
+    let mut props: Vec<Node> = h.props.iter().filter(|p| DEEP_PROPS.contains(&p.name.as_str())).cloned().collect();
+    if let Some(n) = h.get("config.network") {
+        let mut t = Node { name: n.name.clone(), xtype: n.xtype.clone(), mtype: None, text: String::new(), children: Vec::new() };
+        t.children = n.children.iter().filter(|c| c.name == "dnsConfig" || c.name == "vnic" || c.name == "pnic").cloned().collect();
+        props.push(t);
+    }
+    ObjectContent { obj: h.obj.clone(), props, missing: Vec::new() }
 }
 
 pub fn host_paths(api: &str) -> Vec<&'static str> {
@@ -58,10 +87,12 @@ pub fn host_paths(api: &str) -> Vec<&'static str> {
         "config.vsanHostConfig",
         "configManager.advancedOption",
         "configManager.storageSystem",
+        "configManager.networkSystem",
         "configIssue",
     ];
     if api_at_least(api, "4.0") {
         p.push("config.pciPassthruInfo");
+        p.push("config.virtualNicManagerInfo");
     }
     if api_at_least(api, "5.5") {
         p.push("config.graphicsInfo");
@@ -70,6 +101,7 @@ pub fn host_paths(api: &str) -> Vec<&'static str> {
         p.push("config.domainList");
         p.push("configManager.certificateManager");
         p.push("config.sharedPassthruGpuTypes");
+        p.push("config.lockdownMode");
     }
     if api_at_least(api, "6.5") {
         p.push("config.graphicsConfig");
@@ -169,6 +201,7 @@ pub async fn collect_hosts(
     })
     .await?;
     out.count = hosts.len();
+    out.raw = hosts.iter().map(trimmed).collect();
 
     // VM density per host (templates excluded; running VMs for the load figures).
     let mut dens: HashMap<&str, Density> = HashMap::new();
