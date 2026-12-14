@@ -152,6 +152,12 @@ fn section<'v>(vm: &'v Value, ty: &str) -> Option<&'v Value> {
     arr(vm, "section").into_iter().find(|s| text(s.get("_type")) == ty)
 }
 
+/// A VM's VmSpecSection (disks, cores per socket): one of its `section` entries
+/// (`VmSpecSectionType`) in Cloud Director's JSON; a top-level `vmSpecSection` is read too.
+fn vm_spec(vm: &Value) -> &Value {
+    section(vm, "VmSpecSectionType").or_else(|| vm.get("vmSpecSection")).unwrap_or(&Value::Null)
+}
+
 fn fw_names(v: &Value, path: &str) -> String {
     let t = join(v, path, |x| text(x.get("name")));
     if t.is_empty() { "Any".into() } else { t }
@@ -773,7 +779,8 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
         r.t("Id", uuid_of(&text(v.get("href"))));
     }));
     out.push(sheet("vcdVM", &d.vms, ctx, |r, v| {
-        let disks: Vec<&Value> = arr(v, "_d.vmSpecSection.diskSection.diskSettings");
+        let spec = vm_spec(v.get("_d").unwrap_or(&Value::Null));
+        let disks: Vec<&Value> = arr(spec, "diskSection.diskSettings");
         let nics = section(v.get("_d").unwrap_or(&Value::Null), "NetworkConnectionSectionType").map(|s| arr(s, "networkConnection").len());
         r.t("Name", r.ctx.vm(&text(v.get("name"))));
         r.t("Organization", nm.of(&text(v.get("org"))));
@@ -784,7 +791,7 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
         r.s("Guest OS", v, "guestOs");
         r.s("Detected guest OS", v, "detectedGuestOs");
         r.i("vCPUs", v, "numberOfCpus");
-        r.i("Cores per socket", v, "_d.vmSpecSection.numCoresPerSocket");
+        r.n("Cores per socket", if v.is_null() { None } else { int(spec.get("numCoresPerSocket")) });
         r.i("Memory MiB", v, "memoryMB");
         r.n("Disks", if v.get("_d").is_some_and(|x| !x.is_null()) { Some(disks.len() as i64) } else { None });
         r.n("Disk MiB", if disks.is_empty() { None } else { Some(disks.iter().filter_map(|x| int(x.get("sizeMb"))).sum()) });
@@ -826,7 +833,7 @@ pub fn build(d: &Data, ctx: &Ctx) -> Vec<Built> {
                 nic_items.push(json!({"vm": base, "nic": n, "primary": primary}));
             }
         }
-        for disk in arr(detail, "vmSpecSection.diskSection.diskSettings") {
+        for disk in arr(vm_spec(detail), "diskSection.diskSettings") {
             disk_items.push(json!({"vm": base, "disk": disk}));
         }
     }
@@ -1094,10 +1101,15 @@ mod tests {
     #[test]
     fn headers_match_rows() {
         let mut d = Data::default();
+        // Cloud Director's JSON: the VmSpecSection is one of the VM's `section` entries
         d.vms.push(json!({"name": "web01", "org": "https://x/api/org/1", "numberOfCpus": 2, "_d": {
             "section": [{"_type": "NetworkConnectionSectionType", "primaryNetworkConnectionIndex": 0,
-                "networkConnection": [{"network": "net1", "networkConnectionIndex": 0, "ipAddress": "10.0.0.5", "isConnected": true}]}],
-            "vmSpecSection": {"numCoresPerSocket": 2, "diskSection": {"diskSettings": [{"diskId": "2000", "sizeMb": 16384, "adapterType": "5"}]}}}}));
+                "networkConnection": [{"network": "net1", "networkConnectionIndex": 0, "ipAddress": "10.0.0.5", "isConnected": true}]},
+                {"_type": "VmSpecSectionType", "modified": false, "numCoresPerSocket": 2,
+                 "diskSection": {"diskSettings": [{"diskId": "2000", "sizeMb": 16384, "adapterType": "5"}, {"diskId": "2001", "sizeMb": 1024, "adapterType": "6"}]}}]}}));
+        // a top-level vmSpecSection is read as well
+        d.vms.push(json!({"name": "web02", "org": "https://x/api/org/1", "_d": {"section": [],
+            "vmSpecSection": {"numCoresPerSocket": 4, "diskSection": {"diskSettings": [{"diskId": "2000", "sizeMb": 2048}]}}}}));
         d.orgs.push(json!({"name": "acme", "id": "urn:vcloud:org:1"}));
         let built = build(&d, &ctx());
         for b in &built {
@@ -1111,12 +1123,18 @@ mod tests {
         let vm = get("vcdVM");
         let col = |b: &Built, h: &str| b.headers.iter().position(|x| x == h).unwrap();
         assert_eq!(vm.rows[0][col(vm, "Organization")], Cell::s("acme"));
-        assert_eq!(vm.rows[0][col(vm, "Disk MiB")], Cell::I(16384));
+        assert_eq!(vm.rows[0][col(vm, "Disk MiB")], Cell::I(17408));
+        assert_eq!(vm.rows[0][col(vm, "Disks")], Cell::I(2));
+        assert_eq!(vm.rows[0][col(vm, "Cores per socket")], Cell::I(2));
+        assert_eq!(vm.rows[1][col(vm, "Cores per socket")], Cell::I(4));
+        assert_eq!(vm.rows[1][col(vm, "Disk MiB")], Cell::I(2048));
         assert_eq!(vm.rows[0][col(vm, "NICs")], Cell::I(1));
         let nic = get("vcdVMNic");
         assert_eq!(nic.rows[0][col(nic, "Primary")], Cell::B(true));
         let disk = get("vcdVMDisk");
         assert_eq!(disk.rows[0][col(disk, "Controller")], Cell::s("VMware Paravirtual"));
+        assert_eq!(disk.rows.len(), 3);
+        assert_eq!(disk.rows[1][col(disk, "Controller")], Cell::s("SATA"));
         let names: Vec<&str> = built.iter().map(|b| b.name).collect();
         let mut sorted = names.clone();
         sorted.dedup();

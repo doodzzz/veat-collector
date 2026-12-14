@@ -329,6 +329,10 @@ impl Client {
             let r = match rq.send().await {
                 Ok(r) => r,
                 Err(e) => {
+                    // an answer whose head is too large for the client fails the same way again
+                    if crate::vcd::too_big(&e) {
+                        return Got::Failed(crate::vcd::describe(&e));
+                    }
                     last = self.explain(&e);
                     continue;
                 }
@@ -437,16 +441,30 @@ impl Client {
                 }
             }
             Paging::Pages => {
-                for page in 1..=MAX_PAGES {
-                    let p = format!("{path}{}page={page}&pageSize=128", sep(path));
-                    let Some(v) = self.value(what, &p).await else { return if page == 1 { None } else { Some(out) } };
-                    let items = items_of(&v, "values");
-                    let n = items.len();
-                    out.extend(items);
-                    let pages = v.get("pageCount").and_then(|x| x.as_u64()).unwrap_or(1) as usize;
-                    if n == 0 || page >= pages {
-                        break;
+                // CloudAPI: a `Link` header per item, so a large page can be too big for the
+                // client or for the server's header limit; read again with smaller pages then
+                let sizes = crate::vcd::CLOUDAPI_PAGES;
+                'size: for (i, size) in sizes.iter().enumerate() {
+                    out.clear();
+                    for page in 1..=MAX_PAGES {
+                        let p = format!("{path}{}page={page}&pageSize={size}", sep(path));
+                        let got = self.get(&p).await;
+                        if let (Some(next), Got::Failed(e)) = (sizes.get(i + 1), &got)
+                            && crate::vcd::smaller_page_helps(e)
+                        {
+                            self.log.debug(format!("{what}: {e} at {size} per page ({p}), reading again with {next} per page"));
+                            continue 'size;
+                        }
+                        let Some(v) = self.keep(what, &p, got) else { return if page == 1 { None } else { Some(out) } };
+                        let items = items_of(&v, "values");
+                        let n = items.len();
+                        out.extend(items);
+                        let pages = v.get("pageCount").and_then(|x| x.as_u64()).unwrap_or(1) as usize;
+                        if n == 0 || page >= pages {
+                            break 'size;
+                        }
                     }
+                    break;
                 }
             }
             Paging::Next => {

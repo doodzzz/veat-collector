@@ -1,4 +1,4 @@
-# VEAT Collector 1.11.0
+# VEAT Collector 1.11.1
 
 Collects the inventory of up to 50 vCenter Servers at the same time and writes, for each
 one, an **inventory workbook in the layout VEAT imports**
@@ -573,9 +573,16 @@ column; `docs/WORKBOOK-LAYOUT.md` describes them.
   disabled org VDCs; edge gateways and networks that are not realized; VMs not compliant
   with their VM policy or in a failed state; expired vApp and VM leases; certificates
   expired or expiring within 30 days.
-* Speed: lists are read through the query service and CloudAPI in pages of 128; details
-  (each organization, org VDC, edge gateway service and VM) eight at a time. Busy answers
-  (HTTP 429, 502, 503, 504) are retried.
+* Speed: lists are read through the query service in pages of 128 and through CloudAPI in
+  pages of 64; details (each organization, org VDC, edge gateway service and VM) eight at a
+  time. Busy answers (HTTP 429, 502, 503, 504) are retried.
+* Large sites: CloudAPI sends a `Link` response header for every item of a page, so on a
+  site with many organizations, users or edge gateways a page can carry more headers than the
+  collector's HTTP client takes (100), and Cloud Director answers some lists (VDC groups, VM
+  policies) with HTTP 500 once its own header limit is reached (Broadcom KB 384482). Such a
+  list is read again with 32, 16 and then 8 items per page (debug log: "reading again with …
+  per page"); only when 8 still fails is it a warning, naming the cause ("message head is too
+  large"). The same applies to VCF Automation (`--source vcfa`).
 * Options: `--parallel`, the certificate, proxy and timeout options, `--csv`/`--no-xlsx`,
   the time zone, anonymization, `--upload`, `--keep` and `-q` apply as for vCenter.
   Tags, custom attributes, vFileInfo, the VM batch options and the vHealth thresholds

@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.11.1 (2026-12-14)
+
+Cloud Director fixes from a first run against two real Cloud Director 10.6.1 sites.
+
+- **Large sites: organizations and everything under them were empty.** CloudAPI sends a
+  `Link` response header per item; at 128 items per page a site with more than about 100
+  organizations, users, edge gateways, external networks, edge clusters, firewall groups or
+  tenants of a global role / rights bundle answers with more headers than the HTTP client
+  takes (100), and the read failed with "error sending request". No organizations meant
+  empty `vcdOrg`, `vcdOrgSettings`, per-organization users and roles, and no edge gateways
+  meant empty NAT, firewall, static route, IPsec and load balancer sheets. CloudAPI lists are
+  now read with 64 items per page, and a list whose page is too large for the client, or that
+  Cloud Director answers with HTTP 500 (its own response-header limit: VDC groups and VM
+  policies, Broadcom KB 384482), is read again with 32, 16 and then 8 per page. Same for the
+  VCF Automation source.
+- **VM disks:** Cloud Director's JSON puts a VM's VmSpecSection among its `section` entries
+  (`VmSpecSectionType`), not as a field of its own: `vcdVMDisk` was empty and `vcdVM` lacked
+  `Cores per socket`, `Disks` and `Disk MiB`. Both places are read now.
+- Error messages name the cause instead of "error sending request for url (…)", e.g. "error
+  sending request: message head is too large", "timed out", "cannot connect". A failed
+  answer body or an answer that is not JSON is reported instead of being read as empty.
+
 ## 1.11.0 (2026-12-14)
 
 As-built data for low-level design reports (VEAT 1.13.0 *As-built*).

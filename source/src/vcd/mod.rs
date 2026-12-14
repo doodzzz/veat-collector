@@ -27,7 +27,14 @@ const MAX_MAJOR: u32 = 40;
 const MIN_MAJOR: u32 = 33;
 /// Cloud Director 10.4 (IP Spaces, newer network services).
 pub const API_10_4: (u32, u32) = (37, 0);
+/// Records per page of the query service (`/api/query`).
 pub const PAGE: usize = 128;
+/// Items per page of a CloudAPI list, largest first. CloudAPI sends a `Link` response header for
+/// every item of a page: at 128 a large site's lists (organizations, users, edge gateways…) carry
+/// more headers than the HTTP client takes (100), and Cloud Director itself answers some of them
+/// (VDC groups, VM policies) with HTTP 500 once its response-header limit is reached. A list
+/// that fails that way is read again with smaller pages.
+pub const CLOUDAPI_PAGES: [usize; 4] = [64, 32, 16, 8];
 
 /// Result of a GET that may legitimately be absent or refused.
 pub enum Got {
@@ -37,6 +44,51 @@ pub enum Got {
     /// 401 / 403: the account may not read it.
     Denied(u16),
     Failed(String),
+}
+
+/// A request error with its causes ("error sending request: message head is too large"),
+/// without the URL (the caller names the path).
+pub fn describe(e: &reqwest::Error) -> String {
+    let mut parts = vec![if e.is_timeout() {
+        "timed out".to_string()
+    } else if e.is_connect() {
+        "cannot connect".to_string()
+    } else if e.is_body() || e.is_decode() {
+        "error reading the answer".to_string()
+    } else {
+        "error sending request".to_string()
+    }];
+    let mut src = std::error::Error::source(e);
+    while let Some(x) = src {
+        let m = x.to_string();
+        // hyper-util's own wrapper ("client error (SendRequest)") says nothing more
+        if !m.is_empty() && !m.starts_with("client error (") && !parts.iter().any(|p| p.contains(&m)) {
+            parts.push(m);
+        }
+        src = x.source();
+    }
+    parts.join(": ")
+}
+
+/// Whether a failed CloudAPI page is worth reading again with a smaller page size: the answer
+/// was too large for the client, or Cloud Director answered HTTP 500 (its own response-header
+/// limit; Broadcom KB 384482).
+pub fn smaller_page_helps(e: &str) -> bool {
+    e.starts_with("HTTP 500") || e.contains("message head is too large")
+}
+
+/// Whether a request failed because the answer's head was too large for the client (too many
+/// or too large headers): a smaller page helps, retrying the same request does not.
+pub fn too_big(e: &reqwest::Error) -> bool {
+    let mut src = std::error::Error::source(e);
+    while let Some(x) = src {
+        let m = x.to_string();
+        if m.contains("message head is too large") || m.contains("too many headers") {
+            return true;
+        }
+        src = x.source();
+    }
+    false
 }
 
 pub struct Vcd {
@@ -218,15 +270,32 @@ impl Vcd {
             let r = match rq.send().await {
                 Ok(r) => r,
                 Err(e) => {
-                    last = e.to_string();
+                    if too_big(&e) {
+                        return Got::Failed(describe(&e));
+                    }
+                    last = describe(&e);
                     continue;
                 }
             };
             let st = r.status().as_u16();
-            let body = r.bytes().await.unwrap_or_default();
+            let body = match r.bytes().await {
+                Ok(b) => b,
+                Err(e) => {
+                    last = describe(&e);
+                    continue;
+                }
+            };
             self.bytes.fetch_add(body.len() as u64, Ordering::Relaxed);
             match st {
-                200..=299 => return Got::Ok(if body.is_empty() { Value::Null } else { serde_json::from_slice(&body).unwrap_or(Value::Null) }),
+                200..=299 => {
+                    if body.is_empty() {
+                        return Got::Ok(Value::Null);
+                    }
+                    return match serde_json::from_slice(&body) {
+                        Ok(v) => Got::Ok(v),
+                        Err(e) => Got::Failed(format!("the answer is not readable JSON ({e})")),
+                    };
+                }
                 400 | 404 | 405 | 501 => return Got::Missing,
                 401 | 403 => {
                     self.log.debug(format!("GET {path}: HTTP {st}"));
@@ -247,7 +316,14 @@ impl Vcd {
 
     /// GET that logs problems and gives `None` for anything but success.
     pub async fn value(&self, what: &str, path: &str, tenant: Option<&str>) -> Option<Value> {
-        match self.get(path, tenant).await {
+        let got = self.get(path, tenant).await;
+        self.report(what, path, got)
+    }
+
+    /// Logs a GET's problem (debug for absent, one warning per kind for refused, a warning for
+    /// a failure) and gives the value on success.
+    fn report(&self, what: &str, path: &str, got: Got) -> Option<Value> {
+        match got {
             Got::Ok(v) => Some(v),
             Got::Missing => {
                 self.log.debug(format!("{what}: not available ({path})"));
@@ -272,19 +348,38 @@ impl Vcd {
     }
 
     /// All pages of a CloudAPI list (`values`).
+    /// Starts at `CLOUDAPI_PAGES[0]` items per page; when a page's answer is too big for the
+    /// client or Cloud Director answers HTTP 500, the list is read again from the first page with
+    /// the next smaller size (the last size reports the problem like any other read).
     pub async fn list(&self, what: &str, path: &str, tenant: Option<&str>) -> Vec<Value> {
-        let mut out = Vec::new();
         let sep = if path.contains('?') { '&' } else { '?' };
-        for page in 1..=10_000usize {
-            let p = format!("{path}{sep}page={page}&pageSize={PAGE}");
-            let Some(v) = self.value(what, &p, tenant).await else { break };
-            let vals = v.get("values").and_then(|x| x.as_array()).cloned().unwrap_or_default();
-            let n = vals.len();
-            out.extend(vals);
-            let pages = v.get("pageCount").and_then(|x| x.as_u64()).unwrap_or(1) as usize;
-            if n == 0 || page >= pages {
-                break;
+        let mut out = Vec::new();
+        'size: for (i, size) in CLOUDAPI_PAGES.iter().enumerate() {
+            let smaller = CLOUDAPI_PAGES.get(i + 1);
+            out.clear();
+            for page in 1..=100_000usize {
+                let p = format!("{path}{sep}page={page}&pageSize={size}");
+                let got = self.get(&p, tenant).await;
+                if let Some(next) = smaller {
+                    let retry = match &got {
+                        Got::Failed(e) if smaller_page_helps(e) => Some(e.clone()),
+                        _ => None,
+                    };
+                    if let Some(e) = retry {
+                        self.log.debug(format!("{what}: {e} at {size} per page ({p}), reading again with {next} per page"));
+                        continue 'size;
+                    }
+                }
+                let Some(v) = self.report(what, &p, got) else { break 'size };
+                let vals = v.get("values").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+                let n = vals.len();
+                out.extend(vals);
+                let pages = v.get("pageCount").and_then(|x| x.as_u64()).unwrap_or(1) as usize;
+                if n == 0 || page >= pages {
+                    break 'size;
+                }
             }
+            break;
         }
         out
     }
